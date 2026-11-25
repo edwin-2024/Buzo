@@ -1,10 +1,14 @@
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
+import { motion } from "motion/react"
 import { Navigation, Loader2, Eye, EyeOff, Zap, ExternalLink, ShieldCheck } from "lucide-react"
 
 import { useAuthStore } from "../stores/auth.store"
 import { api } from "../lib/axios"
 import { ModeToggle } from "../components/mode-toggle"
+
+const WEB_URL = import.meta.env.VITE_WEB_URL || "http://localhost:5173"
+const ADMIN_URL = import.meta.env.VITE_ADMIN_URL || "http://localhost:5174"
 
 export function LoginPage() {
   const [email, setEmail] = useState("")
@@ -16,19 +20,25 @@ export function LoginPage() {
   const { setAuth } = useAuthStore()
 
   const loginWithCreds = async (targetEmail: string, targetPass: string) => {
+    if (isLoading) return
     setIsLoading(true)
     setError("")
     try {
       const { data } = await api.post("/auth/login", { email: targetEmail, password: targetPass })
-      
-      if (data.user.role !== "DRIVER" && data.user.role !== "ADMIN") {
-         throw new Error("Unauthorized. Driver access credentials required.");
+
+      if (data.user?.role !== "DRIVER" && data.user?.role !== "ADMIN") {
+        throw new Error("Unauthorized. Driver or Admin access credentials required.")
       }
 
       setAuth(data.token, data.user)
       navigate("/")
-    } catch (err: any) {
-      setError(err.response?.data?.message || err.message || "Failed to authenticate driver")
+    } catch (err: unknown) {
+      const maybeAxiosErr = err as { response?: { data?: { message?: string } }; message?: string }
+      setError(
+        maybeAxiosErr.response?.data?.message ||
+          maybeAxiosErr.message ||
+          "Failed to authenticate driver"
+      )
     } finally {
       setIsLoading(false)
     }
@@ -37,7 +47,7 @@ export function LoginPage() {
   const fillCredentials = (demoEmail: string) => {
     setEmail(demoEmail)
     setPassword("password123")
-    loginWithCreds(demoEmail, "password123")
+    void loginWithCreds(demoEmail, "password123")
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -51,44 +61,50 @@ export function LoginPage() {
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[350px] bg-primary/10 rounded-full blur-[120px] pointer-events-none" />
       <div className="absolute bottom-10 right-10 w-72 h-72 bg-emerald-600/5 rounded-full blur-[90px] pointer-events-none" />
 
-      <div className="w-full max-w-md relative z-10 space-y-4">
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }}
+        className="w-full max-w-md relative z-10 space-y-4"
+      >
         {/* Portal switcher bar */}
-        <div className="flex items-center justify-between px-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1.5 font-medium">
-            <ShieldCheck className="w-3.5 h-3.5 text-primary" /> Buzo Driver Cockpit
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5 font-semibold text-foreground/90">
+            <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
+            <span>Buzo Driver Cockpit</span>
           </span>
-          <div className="flex items-center gap-2">
-            <a 
-              href="http://localhost:5173" 
-              className="hover:text-foreground transition-colors flex items-center gap-1"
-              target="_blank" 
+          <div className="flex items-center gap-2 flex-wrap">
+            <a
+              href={WEB_URL}
+              className="hover:text-foreground transition-colors flex items-center gap-1 px-2 py-1.5 rounded-lg hover:bg-secondary/70"
+              target="_blank"
               rel="noreferrer"
             >
-              Passenger App <ExternalLink className="w-2.5 h-2.5" />
+              Passenger App <ExternalLink className="w-3 h-3 opacity-75" />
             </a>
-            <span>•</span>
-            <a 
-              href="http://localhost:5174" 
-              className="hover:text-foreground transition-colors flex items-center gap-1"
-              target="_blank" 
+            <span aria-hidden="true" className="text-border">•</span>
+            <a
+              href={ADMIN_URL}
+              className="hover:text-foreground transition-colors flex items-center gap-1 px-2 py-1.5 rounded-lg hover:bg-secondary/70"
+              target="_blank"
               rel="noreferrer"
             >
-              Admin Portal <ExternalLink className="w-2.5 h-2.5" />
+              Admin Portal <ExternalLink className="w-3 h-3 opacity-75" />
             </a>
-            <div className="border-l border-border/80 pl-1.5 ml-1">
+            <div className="border-l border-border/80 pl-2">
               <ModeToggle />
             </div>
           </div>
         </div>
 
-        <div className="bg-card/90 backdrop-blur-xl p-8 rounded-2xl shadow-2xl border border-border/60 space-y-6">
+        <div className="hud-card backdrop-blur-xl p-6 sm:p-8 rounded-2xl space-y-6">
           <div className="text-center space-y-2">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 border border-primary/25 shadow-inner">
               <Navigation className="h-7 w-7 text-primary" />
             </div>
-            <h2 className="text-2xl font-bold tracking-tight text-foreground">In-Cab Cockpit</h2>
-            <p className="text-xs text-muted-foreground">
-              Sign in to manage assigned routes, broadcast live GPS, and report transit delays.
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">In-Cab Cockpit</h1>
+            <p className="text-xs text-muted-foreground max-w-xs mx-auto leading-relaxed">
+              Sign in to operate assigned routes, stream live telemetry, check passenger manifests, and broadcast delays.
             </p>
           </div>
 
@@ -96,23 +112,28 @@ export function LoginPage() {
           <div className="space-y-2">
             <button
               type="button"
+              disabled={isLoading}
               onClick={() => fillCredentials("driver@buzo.com")}
-              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer"
+              className="hud-tap-target w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 text-xs font-semibold transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.97] disabled:opacity-50 cursor-pointer"
             >
-              <Zap className="w-3.5 h-3.5 fill-primary" />
-              Fill Demo Driver (driver@buzo.com)
+              <Zap className="w-4 h-4 fill-primary shrink-0" />
+              <span>Fill Demo Driver (driver@buzo.com)</span>
             </button>
             <button
               type="button"
+              disabled={isLoading}
               onClick={() => fillCredentials("admin@buzo.com")}
-              className="w-full flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground border border-border/50 text-[11px] font-medium transition-colors cursor-pointer"
+              className="hud-tap-target w-full flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-secondary/70 hover:bg-secondary text-secondary-foreground border border-border/60 text-xs font-medium transition-[transform,background-color] duration-150 ease-out active:scale-[0.97] disabled:opacity-50 cursor-pointer"
             >
-              Use Admin Account (admin@buzo.com)
+              <span>Use Admin Account (admin@buzo.com)</span>
             </button>
           </div>
-          
+
           {error && (
-            <div className="bg-destructive/10 text-destructive p-3 rounded-xl text-xs text-center border border-destructive/20 font-medium">
+            <div
+              role="alert"
+              className="bg-destructive/10 text-destructive p-3 rounded-xl text-xs text-center border border-destructive/25 font-medium"
+            >
               {error}
             </div>
           )}
@@ -120,37 +141,47 @@ export function LoginPage() {
           <form className="space-y-4" onSubmit={handleSubmit}>
             <div className="space-y-4">
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                <label
+                  htmlFor="driver-email"
+                  className="block text-xs font-semibold tracking-wide text-muted-foreground"
+                >
                   Driver Email
                 </label>
                 <input
+                  id="driver-email"
                   type="email"
+                  autoComplete="email"
                   required
                   placeholder="driver@buzo.com"
-                  className="w-full px-3 py-2 bg-background/60 text-foreground border border-input rounded-xl shadow-xs text-sm focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-colors"
+                  className="w-full min-h-[48px] px-3.5 py-2.5 bg-background/70 text-foreground border border-input rounded-xl shadow-xs text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-[border-color,box-shadow] duration-150"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                <label
+                  htmlFor="driver-password"
+                  className="block text-xs font-semibold tracking-wide text-muted-foreground"
+                >
                   Password
                 </label>
                 <div className="relative">
                   <input
+                    id="driver-password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
                     required
                     placeholder="••••••••"
-                    className="w-full px-3 py-2 bg-background/60 text-foreground border border-input rounded-xl shadow-xs text-sm pr-10 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-colors"
+                    className="w-full min-h-[48px] px-3.5 py-2.5 pr-12 bg-background/70 text-foreground border border-input rounded-xl shadow-xs text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-[border-color,box-shadow] duration-150"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1 cursor-pointer"
-                    tabIndex={-1}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -161,14 +192,14 @@ export function LoginPage() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-semibold text-primary-foreground bg-primary hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary disabled:opacity-50 transition-all duration-150 active:scale-[0.98] shadow-md cursor-pointer"
+              className="hud-tap-target w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold text-primary-foreground bg-primary hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-primary disabled:opacity-50 transition-[transform,background-color] duration-150 ease-out active:scale-[0.97] shadow-md cursor-pointer"
             >
               {isLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-              {isLoading ? "Authenticating Cockpit..." : "Enter Driver Cockpit"}
+              <span>{isLoading ? "Authenticating Cockpit..." : "Enter Driver Cockpit"}</span>
             </button>
           </form>
         </div>
-      </div>
+      </motion.div>
     </div>
   )
 }

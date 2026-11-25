@@ -1,5 +1,6 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { MotionConfig } from "motion/react"
 import { useAuthStore } from "./stores/auth.store"
 
 import { LoginPage } from "./pages/login"
@@ -9,7 +10,7 @@ const queryClient = new QueryClient()
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { token, user } = useAuthStore()
-  
+
   if (!token || !user || (user.role !== "DRIVER" && user.role !== "ADMIN")) {
     return <Navigate to="/login" replace />
   }
@@ -19,21 +20,29 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <Router>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route 
-            path="/" 
-            element={
-              <ProtectedRoute>
-                <DashboardPage />
-              </ProtectedRoute>
-            } 
-          />
-        </Routes>
-      </Router>
-    </QueryClientProvider>
+    <MotionConfig reducedMotion="user">
+      <div
+        className="antialiased"
+        style={{ fontFamily: '"Inter", ui-sans-serif, system-ui, sans-serif' }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <Router>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route
+                path="/"
+                element={
+                  <ProtectedRoute>
+                    <DashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Router>
+        </QueryClientProvider>
+      </div>
+    </MotionConfig>
   )
 }
 
