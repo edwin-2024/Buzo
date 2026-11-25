@@ -1,8 +1,10 @@
 import { prisma, Prisma } from "@buzo/db";
 
 export class TripRepository {
+    constructor(private readonly db: typeof prisma = prisma) {}
+
     async findAll() {
-        return prisma.trip.findMany({
+        return this.db.trip.findMany({
             include: {
                 bus: true,
                 route: {
@@ -32,7 +34,7 @@ export class TripRepository {
     }
 
     async findById(id: string) {
-        return prisma.trip.findUnique({
+        return this.db.trip.findUnique({
             where: { id },
             include: {
                 bus: true,
@@ -44,6 +46,42 @@ export class TripRepository {
                         }
                     }
                 }
+            },
+        });
+    }
+
+    async findManifestById(id: string) {
+        return this.db.trip.findUnique({
+            where: { id },
+            include: {
+                bus: true,
+                route: true,
+                bookings: {
+                    where: {
+                        paymentStatus: {
+                            in: ["PAID", "PENDING"],
+                        },
+                    },
+                    include: {
+                        seat: {
+                            select: {
+                                seatNumber: true,
+                            },
+                        },
+                        passenger: {
+                            select: {
+                                id: true,
+                                name: true,
+                                email: true,
+                            },
+                        },
+                    },
+                    orderBy: {
+                        seat: {
+                            seatNumber: "asc",
+                        },
+                    },
+                },
             },
         });
     }
@@ -108,7 +146,7 @@ export class TripRepository {
     ) {
         const where = this.buildSearchWhere(origin, destination, date);
 
-        return prisma.trip.findMany({
+        return this.db.trip.findMany({
             where,
             include: {
                 bus: true,
@@ -132,7 +170,7 @@ export class TripRepository {
     }
 
     async create(data: Prisma.TripCreateInput) {
-        return prisma.trip.create({
+        return this.db.trip.create({
             data,
             include: {
                 bus: true,
@@ -145,7 +183,7 @@ export class TripRepository {
         id: string,
         data: Prisma.TripUpdateInput
     ) {
-        return prisma.trip.update({
+        return this.db.trip.update({
             where: { id },
             data,
             include: {
@@ -156,26 +194,27 @@ export class TripRepository {
     }
 
     async delete(id: string) {
-        return prisma.trip.delete({
+        return this.db.trip.delete({
             where: { id },
         });
     }
 
     async findDriverByUserId(userId: string) {
-        return prisma.driver.findUnique({
+        return this.db.driver.findUnique({
             where: { userId }
         });
     }
 
     async findTripsByBusId(busId: string) {
-        return prisma.trip.findMany({
+        return this.db.trip.findMany({
             where: {
                 busId,
                 status: {
-                    in: ["SCHEDULED", "BOARDING", "IN_PROGRESS"]
+                    in: ["SCHEDULED", "BOARDING", "IN_PROGRESS", "COMPLETED"]
                 }
             },
             include: {
+                bus: true,
                 route: {
                     include: {
                         stops: {

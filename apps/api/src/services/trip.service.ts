@@ -264,6 +264,37 @@ export class TripService {
     async findTripsByBusId(busId: string) {
         return tripRepository.findTripsByBusId(busId);
     }
+
+    async getManifest(id: string) {
+        const trip = await tripRepository.findManifestById(id);
+
+        if (!trip) {
+            throw new Error("Trip not found");
+        }
+
+        const passengers = trip.bookings
+            .filter(
+                (booking) =>
+                    booking.paymentStatus === "PAID" ||
+                    booking.paymentStatus === "PENDING"
+            )
+            .map((booking) => ({
+                bookingId: booking.id,
+                seatNumber: booking.seat.seatNumber,
+                paymentStatus: booking.paymentStatus,
+                passengerName: booking.passenger.name,
+                passengerEmail: booking.passenger.email,
+            }))
+            .sort((a, b) => a.seatNumber - b.seatNumber);
+
+        return {
+            tripId: trip.id,
+            routeName: trip.route.name,
+            busNumber: trip.bus.number,
+            capacity: trip.bus.capacity,
+            passengers,
+        };
+    }
 }
 
 export const tripService = new TripService();

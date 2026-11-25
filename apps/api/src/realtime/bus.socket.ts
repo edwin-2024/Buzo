@@ -46,6 +46,14 @@ export function registerBusSocket(io: Server) {
             }
         });
 
+        socket.on("fleet:join", () => {
+            socket.join("fleet");
+        });
+
+        socket.on("fleet:leave", () => {
+            socket.leave("fleet");
+        });
+
         socket.on("busLocationUpdate", async (data: any) => {
             // Guard: Passengers cannot broadcast bus telemetry
             if (socket.data?.user && socket.data.user.role === "PASSENGER") {
@@ -110,6 +118,7 @@ export function registerBusSocket(io: Server) {
                 timestamp: new Date().toISOString()
             };
             io.to(data.busId).emit("bus:delay", payload);
+            io.to("fleet").emit("bus:delay", payload);
             console.log(`⏱️ Delay reported for bus ${data.busId}: +${payload.delayMinutes} mins (${payload.reason})`);
         });
 
@@ -130,6 +139,7 @@ export function registerBusSocket(io: Server) {
                 timestamp: new Date().toISOString()
             };
             io.to(data.busId).emit("bus:break", payload);
+            io.to("fleet").emit("bus:break", payload);
             console.log(`☕ Bus ${data.busId} break status: ${payload.onBreak ? "ON_BREAK" : "RESUMED"}`);
         });
 

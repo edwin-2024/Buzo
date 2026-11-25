@@ -50,6 +50,58 @@ export class TripController {
         }
     };
 
+    private async authorizeDriverTripAccess(
+        req: Request,
+        res: Response,
+        tripId: string,
+        forbiddenMessage: string
+    ): Promise<boolean> {
+        if (req.user?.role !== "DRIVER") {
+            return true;
+        }
+
+        const trip = await tripService.findById(tripId);
+
+        const driver = await tripService.findDriverByUserId(req.user.userId);
+        if (!driver || driver.assignedBusId !== trip.busId) {
+            res.status(403).json({
+                message: forbiddenMessage,
+            });
+            return false;
+        }
+
+        return true;
+    }
+
+    getManifest = async (
+        req: Request,
+        res: Response,
+        next: NextFunction
+    ) => {
+        try {
+            if (!req.user) {
+                return res.status(401).json({ message: "Authentication required" });
+            }
+
+            const tripId = req.params.id as string;
+            const authorized = await this.authorizeDriverTripAccess(
+                req,
+                res,
+                tripId,
+                "Forbidden: You can only view the manifest for trips assigned to your bus"
+            );
+            if (!authorized) {
+                return;
+            }
+
+            const manifest = await tripService.getManifest(tripId);
+
+            res.status(200).json(manifest);
+        } catch (error) {
+            next(error);
+        }
+    };
+
     getById = async (
         req: Request,
         res: Response,
@@ -87,22 +139,20 @@ export class TripController {
     ) => {
         try {
             const input = updateTripSchema.parse(req.body);
+            const tripId = req.params.id as string;
 
-            if (req.user?.role === "DRIVER") {
-                const trip = await tripService.findById(req.params.id as string);
-                if (!trip) {
-                    return res.status(404).json({ message: "Trip not found" });
-                }
-                const driver = await tripService.findDriverByUserId(req.user.userId);
-                if (!driver || driver.assignedBusId !== trip.busId) {
-                    return res.status(403).json({
-                        message: "Forbidden: You can only update trips assigned to your bus",
-                    });
-                }
+            const authorized = await this.authorizeDriverTripAccess(
+                req,
+                res,
+                tripId,
+                "Forbidden: You can only update trips assigned to your bus"
+            );
+            if (!authorized) {
+                return;
             }
 
             const trip = await tripService.update(
-                req.params.id as string,
+                tripId,
                 input
             );
 

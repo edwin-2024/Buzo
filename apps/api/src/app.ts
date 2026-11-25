@@ -50,12 +50,12 @@ app.get("/", (_, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/stops", stopRoutes);
 app.use("/api/routes", routeRoutes);
+app.use("/api/buses", busLocationRoutes);
 app.use("/api/buses", busRoutes);
 app.use("/api/drivers", driverRoutes);
 app.use("/api/trips", tripRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api", seatRoutes);
-app.use("/api/buses", busLocationRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/payments", paymentRoutes);
 

@@ -10,7 +10,27 @@ const safePassengerSelect = {
     updatedAt: true,
 };
 
+const bookingInclude = {
+    passenger: { select: safePassengerSelect },
+    seat: true,
+    trip: {
+        include: {
+            route: {
+                include: {
+                    stops: {
+                        include: { stop: true },
+                        orderBy: { order: "asc" },
+                    },
+                },
+            },
+            bus: true,
+        },
+    },
+} satisfies Prisma.BookingInclude;
+
 export class BookingRepository {
+    constructor(private readonly db: typeof prisma = prisma) {}
+
     private async releasePendingSeats(
         tx: Prisma.TransactionClient,
         bookingIds: string[],
@@ -30,33 +50,15 @@ export class BookingRepository {
     }
 
     async findAll() {
-        return prisma.booking.findMany({
-            include: {
-                passenger: { select: safePassengerSelect },
-                seat: true,
-                trip: {
-                    include: {
-                        route: true,
-                        bus: true
-                    }
-                },
-            },
+        return this.db.booking.findMany({
+            include: bookingInclude,
         });
     }
 
     async findMyBookings(passengerId: string) {
-        return prisma.booking.findMany({
+        return this.db.booking.findMany({
             where: { passengerId },
-            include: {
-                passenger: { select: safePassengerSelect },
-                seat: true,
-                trip: {
-                    include: {
-                        route: true,
-                        bus: true
-                    }
-                },
-            },
+            include: bookingInclude,
             orderBy: {
                 trip: {
                     departureTime: "desc"
@@ -69,7 +71,7 @@ export class BookingRepository {
         data: Omit<Prisma.BookingCreateInput, 'seat'>,
         seatIds: string[]
     ) {
-        return prisma.$transaction(async (tx) => {
+        return this.db.$transaction(async (tx) => {
             // Step 1: Reclaim any expired reservations specifically holding these seatIds
             const cutoffDate = new Date(Date.now() - RESERVATION_HOLD_MS);
             const expiredOnSeats = await tx.booking.findMany({
@@ -109,16 +111,7 @@ export class BookingRepository {
                         ...data,
                         seat: { connect: { id: seatId } },
                     },
-                    include: {
-                        passenger: { select: safePassengerSelect },
-                        seat: true,
-                        trip: {
-                            include: {
-                                route: true,
-                                bus: true,
-                            },
-                        },
-                    },
+                    include: bookingInclude,
                 });
                 bookings.push(booking);
             }
@@ -131,7 +124,7 @@ export class BookingRepository {
     }
 
     async confirmPayment(passengerId: string, tripId: string) {
-        return prisma.$transaction(async (tx) => {
+        return this.db.$transaction(async (tx) => {
             const pendingBookings = await tx.booking.findMany({
                 where: {
                     tripId,
@@ -184,7 +177,7 @@ export class BookingRepository {
             ...(tripId ? { tripId } : {}),
         };
 
-        const expiredBookings = await prisma.booking.findMany({
+        const expiredBookings = await this.db.booking.findMany({
             where: whereClause,
             select: { id: true, seatId: true, tripId: true },
         });
@@ -204,7 +197,7 @@ export class BookingRepository {
             map.set(b.tripId, list);
         }
 
-        await prisma.$transaction(async (tx) => {
+        await this.db.$transaction(async (tx) => {
             await this.releasePendingSeats(tx, bookingIds, seatIds);
         }, {
             maxWait: 10000,
@@ -220,7 +213,7 @@ export class BookingRepository {
     }
 
     async cancelPendingReservations(passengerId: string, tripId: string) {
-        return prisma.$transaction(async (tx) => {
+        return this.db.$transaction(async (tx) => {
             const pendingBookings = await tx.booking.findMany({
                 where: {
                     passengerId,
@@ -244,39 +237,21 @@ export class BookingRepository {
     }
 
     async findById(id: string) {
-        return prisma.booking.findUnique({
+        return this.db.booking.findUnique({
             where: { id },
-            include: {
-                passenger: { select: safePassengerSelect },
-                seat: true,
-                trip: {
-                    include: {
-                        route: true,
-                        bus: true
-                    }
-                },
-            },
+            include: bookingInclude,
         });
     }
 
     async create(data: Prisma.BookingCreateInput) {
-        return prisma.booking.create({
+        return this.db.booking.create({
             data,
-            include: {
-                passenger: { select: safePassengerSelect },
-                seat: true,
-                trip: {
-                    include: {
-                        route: true,
-                        bus: true
-                    }
-                },
-            },
+            include: bookingInclude,
         });
     }
 
     async delete(id: string) {
-        return prisma.booking.delete({
+        return this.db.booking.delete({
             where: { id },
         });
     }
