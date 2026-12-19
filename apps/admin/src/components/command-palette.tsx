@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useNavigate } from "react-router-dom"
+import { useQuery } from "@tanstack/react-query"
+import * as DialogPrimitive from "@radix-ui/react-dialog"
 import {
   Search,
   MapPin,
@@ -16,54 +16,74 @@ import {
   LayoutDashboard,
   CornerDownLeft,
   Clock,
-} from "lucide-react";
+} from "lucide-react"
 
-import { routesApi } from "@/api/routes";
-import { busesApi } from "@/api/buses";
-import { tripsApi } from "@/api/trips";
-import {
-  DRIVER_PORTAL_URL,
-  WEB_PORTAL_URL,
-  formatPortalHost,
-} from "@/lib/fare";
-import { cn } from "@/lib/utils";
+import { routesApi } from "@/api/routes"
+import { busesApi } from "@/api/buses"
+import { tripsApi } from "@/api/trips"
+import { DRIVER_PORTAL_URL, WEB_PORTAL_URL } from "@/lib/env"
+import { formatPortalHost } from "@/lib/fare"
+import { cn } from "@/lib/utils"
 
 interface CommandPaletteProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+interface PaletteRoute {
+  id: string
+  name: string
+  stops?: { stop?: { name?: string } }[]
+}
+
+interface PaletteBus {
+  id: string
+  number: string
+  capacity?: number
+  driver?: { user?: { name?: string } } | null
+}
+
+interface PaletteTrip {
+  id: string
+  status?: string
+  departureTime?: string
+  route?: { name?: string }
+  bus?: { number?: string }
 }
 
 interface PaletteItem {
-  id: string;
-  section: string;
-  label: string;
-  subtitle?: string;
-  badge: string;
-  icon: typeof LayoutDashboard;
-  action: () => void;
-  external?: boolean;
+  id: string
+  section: string
+  label: string
+  subtitle?: string
+  badge: string
+  icon: typeof LayoutDashboard
+  action: () => void
+  external?: boolean
 }
+
+const LISTBOX_ID = "command-palette-listbox"
 
 const NAVIGATION_COMMANDS = [
   {
     id: "nav-dashboard",
-    label: "Fleet Command Dashboard",
-    category: "Navigation",
+    label: "Dashboard",
+    category: "Operations",
     path: "/",
     icon: LayoutDashboard,
     keywords: "overview revenue kpi home",
   },
   {
     id: "nav-radar",
-    label: "Live Telemetry Radar Map",
-    category: "Navigation",
+    label: "Live Fleet Radar",
+    category: "Operations",
     path: "/live-map",
     icon: Radio,
     keywords: "gps map socket radar tracking",
   },
   {
     id: "nav-trips",
-    label: "Scheduled Trips & Dispatch",
+    label: "Trips & Dispatch",
     category: "Management",
     path: "/trips",
     icon: Calendar,
@@ -71,7 +91,7 @@ const NAVIGATION_COMMANDS = [
   },
   {
     id: "nav-bookings",
-    label: "Passenger Bookings & Manifest",
+    label: "Passenger Bookings",
     category: "Management",
     path: "/bookings",
     icon: BookOpen,
@@ -79,7 +99,7 @@ const NAVIGATION_COMMANDS = [
   },
   {
     id: "nav-buses",
-    label: "Active Bus Fleet",
+    label: "Fleet Buses",
     category: "Fleet",
     path: "/buses",
     icon: Bus,
@@ -87,7 +107,7 @@ const NAVIGATION_COMMANDS = [
   },
   {
     id: "nav-drivers",
-    label: "Assigned Drivers",
+    label: "Drivers",
     category: "Fleet",
     path: "/drivers",
     icon: Users,
@@ -95,7 +115,7 @@ const NAVIGATION_COMMANDS = [
   },
   {
     id: "nav-routes",
-    label: "Transit Routes & Corridors",
+    label: "Transit Routes",
     category: "Network",
     path: "/routes",
     icon: Navigation,
@@ -103,110 +123,112 @@ const NAVIGATION_COMMANDS = [
   },
   {
     id: "nav-stops",
-    label: "Station Stops Database",
+    label: "Stops & Stations",
     category: "Network",
     path: "/stops",
     icon: MapPin,
     keywords: "terminals stations coordinates",
   },
-];
+]
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
-  const navigate = useNavigate();
-  const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const navigate = useNavigate()
+  const [query, setQuery] = useState("")
+  const [activeIndex, setActiveIndex] = useState(0)
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
-  const { data: routes } = useQuery({
+  // Refs avoid re-attaching the global keydown listener whenever `open` flips.
+  const openRef = useRef(open)
+  const onOpenChangeRef = useRef(onOpenChange)
+  openRef.current = open
+  onOpenChangeRef.current = onOpenChange
+
+  const { data: routes } = useQuery<PaletteRoute[]>({
     queryKey: ["routes"],
     queryFn: routesApi.getAll,
     enabled: open,
     staleTime: 30_000,
-  });
+  })
 
-  const { data: buses } = useQuery({
+  const { data: buses } = useQuery<PaletteBus[]>({
     queryKey: ["buses"],
     queryFn: busesApi.getAll,
     enabled: open,
     staleTime: 30_000,
-  });
+  })
 
-  const { data: trips } = useQuery({
+  const { data: trips } = useQuery<PaletteTrip[]>({
     queryKey: ["trips"],
     queryFn: tripsApi.getAll,
     enabled: open,
     staleTime: 30_000,
-  });
+  })
 
-  // Global keyboard shortcut: Cmd+K / Ctrl+K
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        onOpenChange(!open);
+        e.preventDefault()
+        onOpenChangeRef.current(!openRef.current)
       }
-    };
+    }
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onOpenChange]);
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [])
 
-  // Reset search query & selection cursor cleanly whenever dialog opens/closes
   useEffect(() => {
     if (open) {
-      setActiveIndex(0);
+      setActiveIndex(0)
     } else {
-      setQuery("");
-      setActiveIndex(0);
+      setQuery("")
+      setActiveIndex(0)
     }
-  }, [open]);
+  }, [open])
 
   const items = useMemo<PaletteItem[]>(() => {
-    const normalized = query.trim().toLowerCase();
-    const list: PaletteItem[] = [];
+    const normalized = query.trim().toLowerCase()
+    const list: PaletteItem[] = []
 
     const navigateAndClose = (path: string) => {
-      onOpenChange(false);
-      navigate(path);
-    };
+      onOpenChange(false)
+      navigate(path)
+    }
 
     const openExternalAndClose = (url: string) => {
-      onOpenChange(false);
-      window.open(url, "_blank", "noopener,noreferrer");
-    };
+      onOpenChange(false)
+      window.open(url, "_blank", "noopener,noreferrer")
+    }
 
-    // 1. Navigation Commands
     const matchedCommands = NAVIGATION_COMMANDS.filter((cmd) => {
-      if (!normalized) return true;
+      if (!normalized) return true
       return (
         cmd.label.toLowerCase().includes(normalized) ||
         cmd.category.toLowerCase().includes(normalized) ||
         cmd.keywords.includes(normalized)
-      );
-    });
+      )
+    })
 
     for (const cmd of matchedCommands) {
       list.push({
         id: cmd.id,
-        section: "Mission Operations",
+        section: "Control Center",
         label: cmd.label,
         badge: cmd.category,
         icon: cmd.icon,
         action: () => navigateAndClose(cmd.path),
-      });
+      })
     }
 
-    // 2. Live Entities (Routes, Buses, Trips) when searching
     if (normalized.length > 0) {
-      const matchedRoutes = (routes || [])
-        .filter((r: any) => {
-          const nameMatch = r.name?.toLowerCase().includes(normalized);
-          const stopMatch = r.stops?.some((rs: any) =>
+      const matchedRoutes = (routes ?? [])
+        .filter((r) => {
+          const nameMatch = r.name?.toLowerCase().includes(normalized)
+          const stopMatch = r.stops?.some((rs) =>
             rs.stop?.name?.toLowerCase().includes(normalized)
-          );
-          return nameMatch || stopMatch;
+          )
+          return nameMatch || stopMatch
         })
-        .slice(0, 4);
+        .slice(0, 4)
 
       for (const route of matchedRoutes) {
         list.push({
@@ -216,39 +238,41 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           subtitle: `${route.stops?.length || 0} stops`,
           badge: "Route",
           icon: Navigation,
-          action: () => navigateAndClose("/routes"),
-        });
+          action: () =>
+            navigateAndClose(`/routes?q=${encodeURIComponent(route.name)}`),
+        })
       }
 
-      const matchedBuses = (buses || [])
+      const matchedBuses = (buses ?? [])
         .filter(
-          (b: any) =>
+          (b) =>
             b.number?.toLowerCase().includes(normalized) ||
             b.driver?.user?.name?.toLowerCase().includes(normalized)
         )
-        .slice(0, 4);
+        .slice(0, 4)
 
       for (const bus of matchedBuses) {
         list.push({
           id: `bus-${bus.id}`,
           section: "Fleet Vehicles",
           label: bus.number,
-          subtitle: `${bus.capacity} seats${bus.driver?.user?.name ? ` • ${bus.driver.user.name}` : " • Unassigned"}`,
+          subtitle: `${bus.capacity ?? 0} seats${bus.driver?.user?.name ? ` • ${bus.driver.user.name}` : " • Unassigned"}`,
           badge: "Bus",
           icon: Bus,
-          action: () => navigateAndClose("/buses"),
-        });
+          action: () =>
+            navigateAndClose(`/buses?q=${encodeURIComponent(bus.number)}`),
+        })
       }
 
-      const matchedTrips = (trips || [])
+      const matchedTrips = (trips ?? [])
         .filter(
-          (t: any) =>
+          (t) =>
             t.route?.name?.toLowerCase().includes(normalized) ||
             t.bus?.number?.toLowerCase().includes(normalized) ||
             t.status?.toLowerCase().includes(normalized) ||
             t.id?.toLowerCase().includes(normalized)
         )
-        .slice(0, 4);
+        .slice(0, 4)
 
       for (const trip of matchedTrips) {
         const depLabel = trip.departureTime
@@ -258,7 +282,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               hour: "2-digit",
               minute: "2-digit",
             })
-          : "Scheduled";
+          : "Scheduled"
+        const deepLinkTerm = trip.bus?.number || trip.route?.name || trip.id
         list.push({
           id: `trip-${trip.id}`,
           section: "Scheduled Trips",
@@ -266,23 +291,23 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           subtitle: depLabel,
           badge: trip.status || "SCHEDULED",
           icon: Clock,
-          action: () => navigateAndClose("/trips"),
-        });
+          action: () =>
+            navigateAndClose(`/trips?q=${encodeURIComponent(deepLinkTerm)}`),
+        })
       }
     }
 
-    // 3. External Portals
     const portals = [
       {
         id: "portal-web",
-        label: "Open Passenger Web Portal",
+        label: "Open Passenger Web App",
         url: WEB_PORTAL_URL,
         host: formatPortalHost(WEB_PORTAL_URL),
         keywords: "passenger web app customer 5173",
       },
       {
         id: "portal-driver",
-        label: "Open Driver Cockpit HUD",
+        label: "Open Driver Cockpit",
         url: DRIVER_PORTAL_URL,
         host: formatPortalHost(DRIVER_PORTAL_URL),
         keywords: "driver cockpit telemetry hud 5175",
@@ -293,7 +318,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         p.label.toLowerCase().includes(normalized) ||
         p.host.toLowerCase().includes(normalized) ||
         p.keywords.includes(normalized)
-    );
+    )
 
     for (const portal of portals) {
       list.push({
@@ -304,78 +329,84 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         icon: ExternalLink,
         external: true,
         action: () => openExternalAndClose(portal.url),
-      });
+      })
     }
 
-    return list;
-  }, [query, routes, buses, trips, navigate, onOpenChange]);
+    return list
+  }, [query, routes, buses, trips, navigate, onOpenChange])
 
-  // Clamp activeIndex if list shrinks
   const clampedIndex =
-    items.length === 0 ? -1 : Math.min(activeIndex, items.length - 1);
+    items.length === 0 ? -1 : Math.min(activeIndex, items.length - 1)
 
   useEffect(() => {
     if (clampedIndex >= 0) {
-      itemRefs.current[clampedIndex]?.scrollIntoView({ block: "nearest" });
+      itemRefs.current[clampedIndex]?.scrollIntoView({ block: "nearest" })
     }
-  }, [clampedIndex]);
+  }, [clampedIndex])
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (items.length === 0) return;
+    if (items.length === 0) return
 
     if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % items.length);
+      e.preventDefault()
+      setActiveIndex((prev) => (prev + 1) % items.length)
     } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + items.length) % items.length);
+      e.preventDefault()
+      setActiveIndex((prev) => (prev - 1 + items.length) % items.length)
     } else if (e.key === "Enter" && clampedIndex >= 0) {
-      e.preventDefault();
-      items[clampedIndex]?.action();
+      e.preventDefault()
+      items[clampedIndex]?.action()
     }
-  };
+  }
 
-  // Group items by section while preserving exact flat indices
   const groupedSections = useMemo(() => {
-    const groups: { title: string; entries: { item: PaletteItem; index: number }[] }[] = [];
-    const indexByTitle = new Map<string, number>();
+    const groups: {
+      title: string
+      entries: { item: PaletteItem; index: number }[]
+    }[] = []
+    const indexByTitle = new Map<string, number>()
 
     items.forEach((item, index) => {
-      const existingIdx = indexByTitle.get(item.section);
+      const existingIdx = indexByTitle.get(item.section)
       if (existingIdx !== undefined) {
-        groups[existingIdx].entries.push({ item, index });
+        groups[existingIdx].entries.push({ item, index })
       } else {
-        indexByTitle.set(item.section, groups.length);
-        groups.push({ title: item.section, entries: [{ item, index }] });
+        indexByTitle.set(item.section, groups.length)
+        groups.push({ title: item.section, entries: [{ item, index }] })
       }
-    });
+    })
 
-    return groups;
-  }, [items]);
+    return groups
+  }, [items])
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        {/* Zero enter/exit animation for instant keyboard-triggered palette */}
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px]" />
+        {/* Instant open/close — zero enter/exit animation or full-screen blur */}
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          className="fixed left-1/2 top-[18%] z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-card/98 text-card-foreground shadow-2xl outline-none"
+          className="fixed left-1/2 top-[16%] z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl outline-none"
         >
           <DialogPrimitive.Title className="sr-only">
             Command Palette
           </DialogPrimitive.Title>
 
-          <div className="flex items-center px-4 py-3 border-b border-border/70 gap-3">
-            <Search className="w-4 h-4 text-primary shrink-0" />
+          <div className="flex items-center px-4 py-3 border-b border-border gap-3">
+            <Search className="w-4 h-4 text-primary-ink shrink-0" aria-hidden="true" />
             <input
               autoFocus
               type="text"
+              role="combobox"
+              aria-expanded={open}
+              aria-controls={LISTBOX_ID}
+              aria-autocomplete="list"
+              aria-label="Search commands, routes, buses, or trips"
               placeholder="Jump to page, route, bus number, or trip..."
               value={query}
               onChange={(e) => {
-                setQuery(e.target.value);
-                setActiveIndex(0);
+                setQuery(e.target.value)
+                setActiveIndex(0)
               }}
               onKeyDown={handleInputKeyDown}
               aria-activedescendant={
@@ -389,8 +420,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               <button
                 type="button"
                 onClick={() => {
-                  setQuery("");
-                  setActiveIndex(0);
+                  setQuery("")
+                  setActiveIndex(0)
                 }}
                 aria-label="Clear search"
                 className="text-muted-foreground hover:text-foreground p-1 rounded-md cursor-pointer"
@@ -398,30 +429,32 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
-            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground bg-secondary/70 rounded border border-border/70">
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-xs font-mono text-muted-foreground bg-secondary rounded border border-border">
               ESC
             </kbd>
           </div>
 
           <div
+            id={LISTBOX_ID}
             role="listbox"
-            className="max-h-[380px] overflow-y-auto p-2 space-y-2"
+            aria-label="Command palette results"
+            className="max-h-[380px] overflow-y-auto p-2 space-y-2 scrollbar-thin"
           >
             {groupedSections.length > 0 ? (
               groupedSections.map((group) => (
                 <div key={group.title} className="space-y-0.5">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 pt-1.5 pb-1">
+                  <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground px-3 pt-1.5 pb-1">
                     {group.title}
                   </div>
                   {group.entries.map(({ item, index }) => {
-                    const Icon = item.icon;
-                    const isSelected = index === clampedIndex;
+                    const Icon = item.icon
+                    const isSelected = index === clampedIndex
                     return (
                       <button
                         key={item.id}
                         id={`cmd-item-${item.id}`}
                         ref={(el) => {
-                          itemRefs.current[index] = el;
+                          itemRefs.current[index] = el
                         }}
                         type="button"
                         role="option"
@@ -429,10 +462,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                         onMouseEnter={() => setActiveIndex(index)}
                         onClick={item.action}
                         className={cn(
-                          "w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-left cursor-pointer",
+                          "w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-xs font-semibold text-left cursor-pointer btn-tactile",
                           isSelected
-                            ? "bg-primary/12 text-primary ring-1 ring-primary/25"
-                            : "text-foreground hover:bg-secondary/60"
+                            ? "bg-primary/12 text-primary-ink ring-1 ring-primary/25"
+                            : "text-foreground hover:bg-secondary/70"
                         )}
                       >
                         <div className="flex items-center gap-3 min-w-0">
@@ -441,15 +474,15 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                               "w-7 h-7 rounded-lg flex items-center justify-center shrink-0",
                               isSelected
                                 ? "bg-primary text-primary-foreground"
-                                : "bg-secondary/80 text-muted-foreground"
+                                : "bg-secondary text-muted-foreground"
                             )}
                           >
-                            <Icon className="w-3.5 h-3.5" />
+                            <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                           </div>
                           <div className="min-w-0">
                             <div className="truncate">{item.label}</div>
                             {item.subtitle && (
-                              <div className="text-[11px] font-normal text-muted-foreground truncate tabular-nums">
+                              <div className="text-xs font-normal text-muted-foreground truncate tabular-nums">
                                 {item.subtitle}
                               </div>
                             )}
@@ -459,23 +492,23 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                         <div className="flex items-center gap-2 shrink-0">
                           <span
                             className={cn(
-                              "text-[10px] font-mono px-2 py-0.5 rounded border whitespace-nowrap",
+                              "text-xs font-mono px-2 py-0.5 rounded border whitespace-nowrap",
                               item.external
-                                ? "text-primary bg-primary/10 border-primary/20"
-                                : "text-muted-foreground bg-secondary/50 border-border/50"
+                                ? "text-primary-ink bg-primary/10 border-primary/20"
+                                : "text-muted-foreground bg-secondary/60 border-border"
                             )}
                           >
                             {item.badge}
                           </span>
                           {isSelected && (
                             <CornerDownLeft
-                              className="w-3.5 h-3.5 text-primary hidden sm:block"
+                              className="w-3.5 h-3.5 text-primary-ink hidden sm:block"
                               aria-hidden="true"
                             />
                           )}
                         </div>
                       </button>
-                    );
+                    )
                   })}
                 </div>
               ))
@@ -486,12 +519,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             )}
           </div>
 
-          <div className="px-4 py-2 bg-secondary/40 border-t border-border/60 flex items-center justify-between text-[11px] text-muted-foreground font-mono">
-            <span>Cobalt Fleet Command</span>
+          <div className="px-4 py-2 bg-secondary/40 border-t border-border flex items-center justify-between text-xs text-muted-foreground font-mono">
+            <span>Buzo Control</span>
             <span className="tabular-nums">↑↓ navigate • ↵ select • esc close</span>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
-  );
+  )
 }
