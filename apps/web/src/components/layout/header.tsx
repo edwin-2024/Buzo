@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect } from "react"
 import { Link, NavLink, useNavigate } from "react-router-dom"
-import { AnimatePresence, motion } from "motion/react"
+import { AnimatePresence, LayoutGroup, motion } from "motion/react"
 import {
   ArrowUpRight,
   Bus,
+  LogIn,
   LogOut,
   Menu,
   Radio,
@@ -17,13 +18,9 @@ import {
 import { useAuthStore } from "@/stores/auth.store"
 import { Button } from "@/components/ui/button"
 import { ModeToggle } from "@/components/layout/mode-toggle"
+import { ADMIN_PORTAL_URL, DRIVER_PORTAL_URL } from "@/lib/env"
+import { EASE_OUT, TAB_SPRING } from "@/lib/motion"
 import { cn } from "@/lib/utils"
-
-const ADMIN_PORTAL_URL = (import.meta.env.VITE_ADMIN_URL || "http://localhost:5174").replace(/\/$/, "")
-const DRIVER_PORTAL_URL = (import.meta.env.VITE_DRIVER_URL || "http://localhost:5175").replace(/\/$/, "")
-
-const NAV_SPRING = { type: "spring" as const, duration: 0.35, bounce: 0.15 }
-const EASE_OUT = [0.23, 1, 0.32, 1] as const
 
 export function Header() {
   const { user, logout } = useAuthStore()
@@ -54,122 +51,115 @@ export function Header() {
 
   const desktopLinkClass = ({ isActive }: { isActive: boolean }) =>
     cn(
-      "relative px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors duration-150 select-none",
-      isActive ? "text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+      "btn-tactile relative px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors duration-150 select-none whitespace-nowrap",
+      isActive
+        ? "text-primary-foreground"
+        : "text-muted-foreground hover:text-foreground"
     )
 
   const mobileLinkClass = ({ isActive }: { isActive: boolean }) =>
     cn(
-      "flex items-center gap-2.5 text-sm font-semibold p-2.5 rounded-xl transition-colors duration-150",
+      "btn-tactile flex items-center gap-2.5 text-sm font-semibold px-3 py-2.5 rounded-xl transition-colors duration-150",
       isActive
-        ? "bg-primary text-primary-foreground shadow-xs"
-        : "text-foreground hover:bg-secondary/70"
+        ? "bg-primary text-primary-foreground"
+        : "text-foreground hover:bg-secondary"
     )
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-border/60 bg-background/85 backdrop-blur-xl supports-[backdrop-filter]:bg-background/70">
-      <div className="container mx-auto flex h-16 items-center justify-between px-4 sm:px-6">
-        {/* Brand Monogram & Desktop Nav */}
-        <div className="flex items-center gap-8">
-          <Link to="/" className="flex items-center gap-2.5 group">
-            <div className="relative w-9 h-9 rounded-xl bg-gradient-to-tr from-primary to-blue-500 flex items-center justify-center text-primary-foreground shadow-sm shadow-primary/25 transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:scale-105">
-              <Bus className="h-5 w-5" />
-              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-background animate-pulse" />
+    <header className="sticky top-0 z-50 w-full border-b border-border bg-background/95 backdrop-blur-md">
+      <div className="container mx-auto flex h-[60px] items-center justify-between gap-2 px-4 sm:px-6">
+        {/* Brand & Desktop Nav */}
+        <div className="flex items-center gap-6 min-w-0">
+          <Link to="/" className="btn-tactile flex items-center gap-2 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              <Bus className="h-4.5 w-4.5" />
             </div>
-            <div className="flex flex-col">
-              <span className="font-black text-xl tracking-tight leading-none text-foreground flex items-center gap-1.5">
-                BUZO
-                <span className="text-[10px] uppercase font-bold tracking-widest px-1.5 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20">
-                  Luxe
-                </span>
-              </span>
-              <span className="text-[10px] text-muted-foreground font-medium tracking-wide">
-                Intercity Express
-              </span>
-            </div>
+            <span className="text-lg font-extrabold tracking-tight text-foreground">
+              Buzo
+            </span>
           </Link>
 
-          {/* Desktop Nav */}
-          <nav
-            aria-label="Primary navigation"
-            className="hidden md:flex relative isolate gap-1 items-center bg-secondary/45 p-1 rounded-full border border-border/50"
-          >
-            <NavLink to="/search" className={desktopLinkClass}>
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <motion.span
-                      layoutId="web-nav-pill"
-                      transition={NAV_SPRING}
-                      className="absolute inset-0 z-0 rounded-full bg-primary shadow-xs shadow-primary/25"
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-1.5">
-                    <Search className="w-3.5 h-3.5" />
-                    Search Trips
-                  </span>
-                </>
-              )}
-            </NavLink>
-
-            <NavLink to="/track" className={desktopLinkClass}>
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <motion.span
-                      layoutId="web-nav-pill"
-                      transition={NAV_SPRING}
-                      className="absolute inset-0 z-0 rounded-full bg-primary shadow-xs shadow-primary/25"
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-1.5">
-                    <Radio
-                      className={cn(
-                        "w-3.5 h-3.5",
-                        isActive ? "text-emerald-200" : "text-emerald-500"
-                      )}
-                    />
-                    Live Radar
-                  </span>
-                </>
-              )}
-            </NavLink>
-
-            {user && (
-              <NavLink to="/my-bookings" className={desktopLinkClass}>
+          <LayoutGroup id="header-nav">
+            <nav
+              aria-label="Primary navigation"
+              className="hidden md:flex relative isolate items-center gap-0.5 rounded-full border border-border bg-secondary/70 p-1"
+            >
+              <NavLink to="/search" className={desktopLinkClass}>
                 {({ isActive }) => (
                   <>
                     {isActive && (
                       <motion.span
                         layoutId="web-nav-pill"
-                        transition={NAV_SPRING}
-                        className="absolute inset-0 z-0 rounded-full bg-primary shadow-xs shadow-primary/25"
+                        transition={TAB_SPRING}
+                        className="absolute inset-0 z-0 rounded-full bg-primary"
                       />
                     )}
                     <span className="relative z-10 flex items-center gap-1.5">
-                      <Ticket className="w-3.5 h-3.5" />
-                      My Bookings
+                      <Search className="h-3.5 w-3.5" />
+                      Search trips
                     </span>
                   </>
                 )}
               </NavLink>
-            )}
-          </nav>
+
+              <NavLink to="/track" className={desktopLinkClass}>
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <motion.span
+                        layoutId="web-nav-pill"
+                        transition={TAB_SPRING}
+                        className="absolute inset-0 z-0 rounded-full bg-primary"
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center gap-1.5">
+                      <Radio
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          isActive ? "text-primary-foreground" : "text-success"
+                        )}
+                      />
+                      Live radar
+                    </span>
+                  </>
+                )}
+              </NavLink>
+
+              {user && (
+                <NavLink to="/my-bookings" className={desktopLinkClass}>
+                  {({ isActive }) => (
+                    <>
+                      {isActive && (
+                        <motion.span
+                          layoutId="web-nav-pill"
+                          transition={TAB_SPRING}
+                          className="absolute inset-0 z-0 rounded-full bg-primary"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-1.5">
+                        <Ticket className="h-3.5 w-3.5" />
+                        My bookings
+                      </span>
+                    </>
+                  )}
+                </NavLink>
+              )}
+            </nav>
+          </LayoutGroup>
         </div>
 
-        {/* Action Controls & User Profile */}
-        <div className="flex items-center gap-2.5 sm:gap-3">
-          {/* Quick Portal Switchers */}
+        {/* Right Controls */}
+        <div className="flex items-center gap-2 shrink-0">
           {user?.role === "ADMIN" && (
             <a
               href={ADMIN_PORTAL_URL}
               target="_blank"
               rel="noreferrer"
-              className="hidden sm:inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-primary/10 text-primary border border-primary/25 hover:bg-primary/20 hover:border-primary/40 transition-colors duration-150 shadow-2xs"
-              title="Open Admin Portal"
+              className="btn-tactile hidden lg:inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary-ink hover:bg-secondary"
             >
-              <Shield className="w-3.5 h-3.5" /> Admin Portal
-              <ArrowUpRight className="w-3 h-3" />
+              <Shield className="h-3.5 w-3.5" />
+              Admin
+              <ArrowUpRight className="h-3 w-3" />
             </a>
           )}
           {user?.role === "DRIVER" && (
@@ -177,11 +167,11 @@ export function Header() {
               href={DRIVER_PORTAL_URL}
               target="_blank"
               rel="noreferrer"
-              className="hidden sm:inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 hover:bg-emerald-500/20 hover:border-emerald-500/40 transition-colors duration-150 shadow-2xs"
-              title="Open Driver Portal"
+              className="btn-tactile hidden lg:inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold text-success hover:bg-secondary"
             >
-              <Truck className="w-3.5 h-3.5" /> Driver App
-              <ArrowUpRight className="w-3 h-3" />
+              <Truck className="h-3.5 w-3.5" />
+              Driver
+              <ArrowUpRight className="h-3 w-3" />
             </a>
           )}
 
@@ -195,68 +185,73 @@ export function Header() {
                 aria-expanded={isProfileOpen}
                 aria-haspopup="menu"
                 aria-label="Account menu"
-                className="flex items-center gap-2.5 p-1 pr-2.5 rounded-full bg-secondary/60 hover:bg-secondary border border-border/60 transition-[transform,background-color,border-color] duration-150 active:scale-[0.97] cursor-pointer select-none"
+                className="btn-tactile flex items-center gap-2 rounded-full border border-border bg-card p-1 sm:pr-3 hover:bg-secondary cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-primary/30 to-blue-500/30 border border-primary/30 flex items-center justify-center font-black text-xs text-primary shadow-2xs">
+                <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary-ink">
                   {user.name.charAt(0).toUpperCase()}
                 </div>
-                <div className="text-left hidden sm:block">
-                  <div className="text-xs font-bold text-foreground leading-tight max-w-[120px] truncate">
-                    {user.name}
-                  </div>
-                  <div className="text-[10px] text-muted-foreground font-mono leading-none">
-                    {user.role}
-                  </div>
-                </div>
+                <span className="hidden sm:block max-w-[110px] truncate text-xs font-semibold text-foreground">
+                  {user.name}
+                </span>
               </button>
 
-              {/* Profile Dropdown */}
               <AnimatePresence>
                 {isProfileOpen && (
                   <motion.div
-                    initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.96, y: -4 }}
-                    transition={{ duration: 0.15, ease: EASE_OUT }}
+                    initial={{ opacity: 0, transform: "scale(0.96) translateY(-4px)" }}
+                    animate={{ opacity: 1, transform: "scale(1) translateY(0px)" }}
+                    exit={{ opacity: 0, transform: "scale(0.96) translateY(-4px)" }}
+                    transition={{ duration: 0.14, ease: EASE_OUT }}
                     role="menu"
-                    className="absolute right-0 mt-2 w-56 origin-top-right rounded-2xl bg-card border border-border/80 shadow-2xl p-2 z-50"
+                    aria-label="Account options"
+                    className="absolute right-0 z-50 mt-2 w-56 origin-top-right rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
                   >
-                    <div className="px-3 py-2 border-b border-border/50">
-                      <p className="text-xs font-bold text-foreground truncate">{user.name}</p>
-                      <p className="text-[11px] text-muted-foreground font-mono truncate">{user.email}</p>
+                    <div className="border-b border-border px-2.5 py-2">
+                      <p className="truncate text-xs font-semibold text-foreground">
+                        {user.name}
+                      </p>
+                      <p className="truncate font-mono text-xs text-muted-foreground">
+                        {user.email}
+                      </p>
                     </div>
-                    <div className="py-1">
+                    <div className="py-1 space-y-0.5">
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           setIsProfileOpen(false)
                           navigate("/my-bookings")
                         }}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-foreground hover:bg-secondary/70 flex items-center gap-2 transition-colors duration-150 cursor-pointer"
+                        className="btn-tactile flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
                       >
-                        <Ticket className="w-3.5 h-3.5 text-primary" /> My Tickets &amp; Passes
+                        <Ticket className="h-3.5 w-3.5 text-primary-ink" />
+                        My bookings
                       </button>
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           setIsProfileOpen(false)
                           navigate("/track")
                         }}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-foreground hover:bg-secondary/70 flex items-center gap-2 transition-colors duration-150 cursor-pointer"
+                        className="btn-tactile flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
                       >
-                        <Radio className="w-3.5 h-3.5 text-emerald-500" /> Live GPS Radar
+                        <Radio className="h-3.5 w-3.5 text-success" />
+                        Live radar
                       </button>
                     </div>
-                    <div className="pt-1 border-t border-border/50">
+                    <div className="border-t border-border pt-1">
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           setIsProfileOpen(false)
                           logout()
                         }}
-                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold text-destructive hover:bg-destructive/10 flex items-center gap-2 transition-colors duration-150 cursor-pointer"
+                        className="btn-tactile flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-destructive-ink hover:bg-destructive/10 cursor-pointer"
                       >
-                        <LogOut className="w-3.5 h-3.5" /> Sign out
+                        <LogOut className="h-3.5 w-3.5" />
+                        Sign out
                       </button>
                     </div>
                   </motion.div>
@@ -264,25 +259,25 @@ export function Header() {
               </AnimatePresence>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              <Link to="/login">
-                <Button variant="ghost" size="sm" className="font-semibold text-xs rounded-full">
-                  Log In
+            <div className="flex items-center gap-1.5">
+              <Link to="/login" className="hidden sm:inline-flex">
+                <Button variant="ghost" size="sm" className="rounded-full text-xs font-semibold">
+                  Log in
                 </Button>
               </Link>
               <Link to="/register">
-                <Button size="sm" className="font-bold text-xs rounded-full shadow-sm shadow-primary/25">
-                  Sign Up
+                <Button size="sm" className="rounded-full px-3.5 text-xs font-semibold">
+                  Sign up
                 </Button>
               </Link>
             </div>
           )}
 
-          {/* Mobile hamburger */}
+          {/* Mobile Menu Toggle */}
           <Button
             variant="ghost"
             size="icon"
-            className="md:hidden rounded-xl h-9 w-9"
+            className="md:hidden h-9 w-9 rounded-lg"
             onClick={() => setIsMobileMenuOpen((prev) => !prev)}
             aria-expanded={isMobileMenuOpen}
             aria-label={isMobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
@@ -296,25 +291,25 @@ export function Header() {
       <AnimatePresence>
         {isMobileMenuOpen && (
           <motion.div
-            initial={{ opacity: 0, y: -8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.18, ease: EASE_OUT }}
-            className="md:hidden border-b border-border/60 bg-card/95 backdrop-blur-xl px-4 py-4 space-y-2"
+            initial={{ opacity: 0, transform: "translateY(-6px)" }}
+            animate={{ opacity: 1, transform: "translateY(0px)" }}
+            exit={{ opacity: 0, transform: "translateY(-6px)" }}
+            transition={{ duration: 0.16, ease: EASE_OUT }}
+            className="md:hidden border-t border-border bg-card px-4 py-3 space-y-1.5 shadow-md"
           >
             <NavLink
               to="/search"
               className={mobileLinkClass}
               onClick={() => setIsMobileMenuOpen(false)}
             >
-              <Search className="w-4 h-4" /> Search Trips
+              <Search className="h-4 w-4" /> Search trips
             </NavLink>
             <NavLink
               to="/track"
               className={mobileLinkClass}
               onClick={() => setIsMobileMenuOpen(false)}
             >
-              <Radio className="w-4 h-4 text-emerald-500" /> Live Radar
+              <Radio className="h-4 w-4 text-success" /> Live radar
             </NavLink>
             {user && (
               <NavLink
@@ -322,21 +317,30 @@ export function Header() {
                 className={mobileLinkClass}
                 onClick={() => setIsMobileMenuOpen(false)}
               >
-                <Ticket className="w-4 h-4" /> My Bookings
+                <Ticket className="h-4 w-4" /> My bookings
               </NavLink>
+            )}
+            {!user && (
+              <Link
+                to="/login"
+                className="btn-tactile sm:hidden flex items-center gap-2.5 rounded-xl border border-border px-3 py-2.5 text-sm font-semibold text-foreground hover:bg-secondary"
+                onClick={() => setIsMobileMenuOpen(false)}
+              >
+                <LogIn className="h-4 w-4 text-primary-ink" /> Log in
+              </Link>
             )}
             {user?.role === "ADMIN" && (
               <a
                 href={ADMIN_PORTAL_URL}
                 target="_blank"
                 rel="noreferrer"
-                className="flex items-center justify-between text-sm font-semibold p-2.5 rounded-xl text-primary bg-primary/10 hover:bg-primary/15 transition-colors duration-150"
+                className="btn-tactile flex items-center justify-between rounded-xl border border-border px-3 py-2.5 text-sm font-semibold text-primary-ink hover:bg-secondary"
                 onClick={() => setIsMobileMenuOpen(false)}
               >
                 <span className="flex items-center gap-2.5">
-                  <Shield className="w-4 h-4" /> Admin Portal
+                  <Shield className="h-4 w-4" /> Admin portal
                 </span>
-                <ArrowUpRight className="w-4 h-4" />
+                <ArrowUpRight className="h-4 w-4" />
               </a>
             )}
             {user?.role === "DRIVER" && (
@@ -344,13 +348,13 @@ export function Header() {
                 href={DRIVER_PORTAL_URL}
                 target="_blank"
                 rel="noreferrer"
-                className="flex items-center justify-between text-sm font-semibold p-2.5 rounded-xl text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/15 transition-colors duration-150"
+                className="btn-tactile flex items-center justify-between rounded-xl border border-border px-3 py-2.5 text-sm font-semibold text-success hover:bg-secondary"
                 onClick={() => setIsMobileMenuOpen(false)}
               >
                 <span className="flex items-center gap-2.5">
-                  <Truck className="w-4 h-4" /> Driver Portal
+                  <Truck className="h-4 w-4" /> Driver portal
                 </span>
-                <ArrowUpRight className="w-4 h-4" />
+                <ArrowUpRight className="h-4 w-4" />
               </a>
             )}
           </motion.div>

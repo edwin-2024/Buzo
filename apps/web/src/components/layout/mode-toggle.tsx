@@ -16,7 +16,7 @@ export function ModeToggle({ className }: { className?: string }) {
       size="icon"
       onClick={toggleTheme}
       className={cn(
-        "relative h-9 w-9 rounded-full border-border/80 bg-card/60 hover:bg-secondary cursor-pointer shrink-0 shadow-2xs overflow-hidden",
+        "btn-tactile relative h-9 w-9 rounded-full border-border bg-card hover:bg-secondary cursor-pointer shrink-0 overflow-hidden",
         className
       )}
       title={isDark ? "Switch to light mode" : "Switch to dark mode"}

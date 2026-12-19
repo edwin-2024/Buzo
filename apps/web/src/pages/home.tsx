@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
 import { addDays, format, isSameDay } from "date-fns"
 import {
   Armchair,
@@ -11,7 +11,6 @@ import {
   Bus,
   Calendar as CalendarIcon,
   Car,
-  Check,
   ChevronDown,
   Clock,
   Compass,
@@ -20,10 +19,8 @@ import {
   Plane,
   QrCode,
   Radio,
-  Search,
   ThermometerSnowflake,
   Wifi,
-  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -32,78 +29,18 @@ import { Button } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
 import { Card, CardContent } from "@/components/ui/card"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { StopPicker } from "@/components/transit/stop-picker"
 import { api } from "@/lib/axios"
-import { resolveSeatPricing, type SeatPricingInput } from "@/lib/seat-pricing"
+import { EASE_OUT, TAB_SPRING, prefersReducedMotion } from "@/lib/motion"
+import {
+  extractOriginDestination,
+  getOrderedStops,
+  getTripLowestFare,
+  type BusLocation,
+  type Stop,
+  type Trip,
+} from "@/lib/routes"
 import { cn } from "@/lib/utils"
-
-interface Stop {
-  id: string
-  name: string
-  latitude?: number
-  longitude?: number
-}
-
-interface RouteStop {
-  stopId: string
-  order: number
-  distanceFromStart?: number
-  stop?: Stop
-}
-
-interface TripSeat extends SeatPricingInput {
-  id: string
-  seatNumber: number
-  status: "AVAILABLE" | "RESERVED" | "BOOKED"
-}
-
-interface Trip {
-  id: string
-  busId: string
-  departureTime: string
-  arrivalTime: string
-  status: "SCHEDULED" | "BOARDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"
-  bus?: {
-    id: string
-    number: string
-    capacity: number
-  }
-  route?: {
-    id: string
-    name: string
-    stops?: RouteStop[]
-    routeStops?: RouteStop[]
-  }
-  seats?: TripSeat[]
-}
-
-interface BusLocation {
-  busId: string
-  latitude: number
-  longitude: number
-  speed?: number
-  updatedAt?: string
-}
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const
-const SWAP_SPRING = { type: "spring" as const, duration: 0.35, bounce: 0.15 }
-
-const QUICK_CORRIDORS = [
-  {
-    label: "Airport Direct",
-    from: "Mekhri",
-    to: "Airport",
-  },
-  {
-    label: "Tech Corridor",
-    from: "Majestic",
-    to: "Whitefield",
-  },
-  {
-    label: "Silicon Expressway",
-    from: "Electronic City",
-    to: "Majestic",
-  },
-] as const
 
 const EXPRESS_CORRIDORS = [
   {
@@ -112,8 +49,8 @@ const EXPRESS_CORRIDORS = [
     fromQuery: "Majestic",
     toQuery: "Whitefield",
     frequency: "Every 20 mins",
-    tag: "Tech Corridor",
-    coachSpec: "Multi-Axle AC Recliner",
+    tag: "Tech corridor",
+    coachSpec: "Multi-axle AC recliner",
   },
   {
     from: "Electronic City",
@@ -121,8 +58,8 @@ const EXPRESS_CORRIDORS = [
     fromQuery: "Electronic City",
     toQuery: "Majestic",
     frequency: "Every 25 mins",
-    tag: "Express Highway",
-    coachSpec: "Air-Suspension Coach",
+    tag: "Express highway",
+    coachSpec: "Air-suspension coach",
   },
   {
     from: "Mekhri Circle",
@@ -130,276 +67,110 @@ const EXPRESS_CORRIDORS = [
     fromQuery: "Mekhri",
     toQuery: "Airport",
     frequency: "Hourly 24/7",
-    tag: "Airport Direct",
-    coachSpec: "Priority Aviation Bay",
+    tag: "Airport direct",
+    coachSpec: "Priority aviation bay",
   },
 ] as const
 
 const EXPERIENCE_PILLARS = [
   {
     icon: Radio,
-    eyebrow: "TELEMETRY",
-    title: "1-second live GPS radar",
+    label: "Live telemetry",
+    title: "1-second GPS radar",
     description:
-      "Track your coach's exact road position, speed, and stop-by-stop arrival ETAs over WebSockets.",
+      "Follow your coach's exact position, road speed, and forward-stop ETAs over WebSockets.",
   },
   {
     icon: Armchair,
-    eyebrow: "SEAT MAP",
+    label: "Seat map",
     title: "Guaranteed reserved seating",
     description:
-      "Pick your exact window, aisle, or front-row seat upfront with a 10-minute exclusive checkout hold.",
+      "Pick your window, aisle, or front-row seat upfront with a 10-minute checkout hold.",
   },
   {
     icon: QrCode,
-    eyebrow: "BOARDING",
-    title: "15-min curbside & QR pass",
+    label: "Boarding",
+    title: "QR pass & PDF receipts",
     description:
-      "Board directly at dedicated express bays with instant optical QR passes and downloadable PDF invoices.",
+      "Board directly at the coach door with scannable digital passes and instant invoices.",
   },
 ] as const
 
 const CABIN_FEATURES = [
-  { icon: BatteryCharging, label: "USB-C & AC Power", detail: "At every seat" },
-  { icon: Wifi, label: "High-Speed Wi-Fi", detail: "Standard onboard" },
-  { icon: ThermometerSnowflake, label: "Climate Control", detail: "Dual-zone AC" },
-  { icon: Luggage, label: "Underfloor Bays", detail: "Dedicated storage" },
+  { icon: BatteryCharging, label: "USB-C & AC power", detail: "At every seat" },
+  { icon: Wifi, label: "Onboard Wi-Fi", detail: "Standard across fleet" },
+  { icon: ThermometerSnowflake, label: "Dual-zone AC", detail: "Climate controlled" },
+  { icon: Luggage, label: "Underfloor bays", detail: "Dedicated luggage" },
+] as const
+
+const BENCHMARK_ROWS = [
+  {
+    dimension: "Boarding & check-in",
+    buzo: "15-min curbside bay departure",
+    flight: "90–120 min security & bag drop",
+    bus: "30–45 min terminal queue",
+  },
+  {
+    dimension: "Seat selection",
+    buzo: "Exact window or aisle seat map",
+    flight: "Extra seat assignment fees",
+    bus: "Unreserved or cramped pitch",
+  },
+  {
+    dimension: "Live tracking",
+    buzo: "1-sec WebSocket GPS radar",
+    flight: "Gate status boards only",
+    bus: "No real-time coach telemetry",
+  },
+  {
+    dimension: "Power & Wi-Fi",
+    buzo: "Wi-Fi + USB-C at every seat",
+    flight: "Paid or unavailable short-haul",
+    bus: "Shared or inactive outlets",
+  },
+  {
+    dimension: "Fare transparency",
+    buzo: "Upfront tiered fares, no hidden fees",
+    flight: "Base fare + bag & booking fees",
+    bus: "Variable peak surge pricing",
+  },
 ] as const
 
 const FAQ_ITEMS = [
   {
     q: "Can I choose my specific seat on the coach?",
-    a: "Yes. Buzo features an interactive seat map where you select your exact window, aisle, or front-row seat before payment. Selecting seats places a 10-minute hold exclusively for your session.",
+    a: "Yes. Buzo features an interactive seat map where you select your exact window, aisle, or front-row seat before payment. Continuing to checkout places a 10-minute hold exclusively for your session.",
   },
   {
     q: "How does real-time coach radar work?",
-    a: "Operating coaches stream GPS coordinates once per second over WebSockets. Open Live Radar from the header or any trip card to view current vehicle location and live stop ETAs.",
+    a: "Operating coaches stream GPS coordinates over WebSockets. Open Live radar from the header or any trip card to view live vehicle position, speed, and stop-by-stop ETAs.",
   },
   {
     q: "What amenities are included on board?",
-    a: "Every Buzo coach includes climate-controlled AC, onboard Wi-Fi, individual USB-C power outlets, reclining seats, and dedicated luggage storage bays.",
+    a: "Every Buzo coach includes climate-controlled AC, onboard Wi-Fi, individual USB-C power outlets, reclining seats, and dedicated luggage bays.",
   },
   {
     q: "Do I need a printed ticket to board?",
-    a: "No. Present the digital QR boarding pass from My Bookings on your phone at the coach door for instant verification.",
+    a: "No. Present the digital QR boarding pass from My bookings on your phone at the coach door for instant verification.",
   },
 ] as const
 
 function getStationSubtext(name: string): string {
   const lower = name.toLowerCase()
-  if (lower.includes("airport") || lower.includes("kempegowda")) return "Aviation Hub · Direct Bay"
-  if (lower.includes("majestic")) return "Central Intercity Terminal"
-  if (lower.includes("whitefield")) return "Tech Corridor Terminal"
-  if (lower.includes("electronic city")) return "South Expressway Station"
-  if (lower.includes("mekhri")) return "North Arterial Express Bay"
-  if (lower.includes("hebbal")) return "Ring Road Transit Interchange"
-  if (lower.includes("sarjapur")) return "Tech District Hub"
-  return "Buzo Executive Terminal"
-}
-
-function getOrderedStops(trip: Trip): RouteStop[] {
-  const raw = trip.route?.stops || trip.route?.routeStops || []
-  return [...raw].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-}
-
-function getTripLowestFare(trip: Trip): number {
-  const allSeats = Array.isArray(trip.seats) ? trip.seats : []
-  const available = allSeats.filter((s) => s.status === "AVAILABLE")
-  const seatList = available.length > 0 ? available : allSeats
-  const prices =
-    seatList.length > 0
-      ? seatList.map((s) => resolveSeatPricing(s, s.seatNumber).price)
-      : Array.from(
-          { length: trip.bus?.capacity || 40 },
-          (_, idx) => resolveSeatPricing(null, idx + 1).price
-        )
-
-  const lowest = Math.min(...prices)
-  return Number.isFinite(lowest) ? lowest : 599
-}
-
-interface StationSelectorProps {
-  id: string
-  label: string
-  placeholder: string
-  value: string
-  onChange: (id: string) => void
-  stops: Stop[] | undefined
-  icon: React.ReactNode
-  oppositeStopId?: string
-  oppositeRoleLabel?: string
-  directReachableIds?: Set<string>
-}
-
-function StationSelector({
-  id,
-  label,
-  placeholder,
-  value,
-  onChange,
-  stops,
-  icon,
-  oppositeStopId,
-  oppositeRoleLabel,
-  directReachableIds,
-}: StationSelectorProps) {
-  const [open, setOpen] = useState(false)
-  const [search, setSearch] = useState("")
-
-  const selectedStop = useMemo(
-    () => stops?.find((s) => s.id === value),
-    [stops, value]
-  )
-
-  const orderedStops = useMemo(() => {
-    if (!stops) return []
-    const q = search.trim().toLowerCase()
-    const matching = q ? stops.filter((s) => s.name.toLowerCase().includes(q)) : stops
-
-    if (!directReachableIds || directReachableIds.size === 0) {
-      return matching
-    }
-
-    return [...matching].sort((a, b) => {
-      const aDirect = directReachableIds.has(a.id) ? 1 : 0
-      const bDirect = directReachableIds.has(b.id) ? 1 : 0
-      return bDirect - aDirect
-    })
-  }, [stops, search, directReachableIds])
-
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen)
-        if (!nextOpen) setSearch("")
-      }}
-    >
-      <PopoverTrigger asChild>
-        <button
-          id={id}
-          type="button"
-          className={cn(
-            "flex h-14 w-full items-center justify-between rounded-2xl border border-input bg-card px-4 text-left transition-[border-color,box-shadow,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer shadow-2xs group",
-            open && "ring-2 ring-ring border-foreground/30"
-          )}
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
-              {icon}
-            </div>
-            <div className="flex flex-col min-w-0">
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider leading-tight">
-                {label}
-              </span>
-              <span
-                className={cn(
-                  "text-sm font-semibold truncate leading-tight mt-0.5",
-                  selectedStop ? "text-foreground" : "text-muted-foreground"
-                )}
-              >
-                {selectedStop ? selectedStop.name : placeholder}
-              </span>
-            </div>
-          </div>
-          <ChevronDown
-            className={cn(
-              "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground",
-              open && "rotate-180"
-            )}
-          />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        className="w-[320px] sm:w-[360px] p-2 rounded-2xl border-border bg-popover text-popover-foreground shadow-2xl"
-        align="start"
-      >
-        <div className="relative mb-2">
-          <Search className="absolute left-3 top-3 h-3.5 w-3.5 text-muted-foreground" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search terminal by name..."
-            className="h-9 w-full rounded-xl border border-input bg-background pl-9 pr-8 text-xs font-medium text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            autoFocus
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch("")}
-              aria-label="Clear terminal search"
-              className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-        <div className="max-h-64 overflow-y-auto space-y-1 pr-1">
-          {orderedStops.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">
-              No terminals found
-            </div>
-          ) : (
-            orderedStops.map((stop) => {
-              const isSelected = stop.id === value
-              const isOpposite = stop.id === oppositeStopId
-              const isDirect = Boolean(directReachableIds?.has(stop.id))
-
-              return (
-                <button
-                  key={stop.id}
-                  type="button"
-                  disabled={isOpposite}
-                  onClick={() => {
-                    onChange(stop.id)
-                    setOpen(false)
-                    setSearch("")
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between p-2.5 rounded-xl text-left transition-colors duration-150",
-                    isOpposite
-                      ? "opacity-45 cursor-not-allowed bg-muted/30"
-                      : isSelected
-                        ? "bg-secondary text-foreground font-semibold cursor-pointer"
-                        : "hover:bg-secondary/60 text-foreground cursor-pointer"
-                  )}
-                >
-                  <div className="flex flex-col min-w-0 pr-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold truncate leading-tight">
-                        {stop.name}
-                      </span>
-                      {isDirect && !isOpposite && (
-                        <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary">
-                          Direct
-                        </span>
-                      )}
-                      {isOpposite && oppositeRoleLabel && (
-                        <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                          {oppositeRoleLabel}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[10px] text-muted-foreground truncate mt-0.5">
-                      {getStationSubtext(stop.name)}
-                    </span>
-                  </div>
-                  {isSelected && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
-                </button>
-              )
-            })
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
-  )
+  if (lower.includes("airport") || lower.includes("kempegowda")) return "Aviation hub · Direct bay"
+  if (lower.includes("majestic")) return "Central intercity terminal"
+  if (lower.includes("whitefield")) return "Tech corridor terminal"
+  if (lower.includes("electronic city")) return "South expressway station"
+  if (lower.includes("mekhri")) return "North arterial express bay"
+  if (lower.includes("hebbal")) return "Ring road interchange"
+  if (lower.includes("sarjapur")) return "Tech district hub"
+  return "Buzo terminal"
 }
 
 export function HomePage() {
   const navigate = useNavigate()
-  const [source, setSource] = useState("")
-  const [destination, setDestination] = useState("")
+  const [source, setSource] = useState<string | null>(null)
+  const [destination, setDestination] = useState<string | null>(null)
   const [date, setDate] = useState<Date | undefined>(new Date())
   const [dateOpen, setDateOpen] = useState(false)
   const [swapRotation, setSwapRotation] = useState(0)
@@ -413,7 +184,7 @@ export function HomePage() {
     },
   })
 
-  const { data: trips } = useQuery<Trip[]>({
+  const { data: trips, isLoading: tripsLoading } = useQuery<Trip[]>({
     queryKey: ["trips"],
     queryFn: async () => {
       const { data } = await api.get("/trips")
@@ -430,8 +201,14 @@ export function HomePage() {
   })
 
   const activeTrips = useMemo(() => {
-    if (!trips) return []
-    return trips.filter((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED")
+    if (!Array.isArray(trips)) return []
+    return trips
+      .filter((t) => t.status !== "COMPLETED" && t.status !== "CANCELLED")
+      .sort(
+        (a, b) =>
+          new Date(a.departureTime).getTime() -
+          new Date(b.departureTime).getTime()
+      )
   }, [trips])
 
   const liveBusIds = useMemo(() => {
@@ -444,7 +221,9 @@ export function HomePage() {
     return ids
   }, [busLocations])
 
-  // Origin-aware reachable destinations based on active route stop sequence
+  // Upcoming departures for the Swiss timetable hero preview
+  const timetableRows = useMemo(() => activeTrips.slice(0, 4), [activeTrips])
+
   const reachableDestinations = useMemo(() => {
     const set = new Set<string>()
     if (!source || activeTrips.length === 0) return set
@@ -453,8 +232,7 @@ export function HomePage() {
       const originIdx = ordered.findIndex((s) => s.stopId === source)
       if (originIdx === -1) continue
       for (let i = originIdx + 1; i < ordered.length; i++) {
-        const stopId = ordered[i]?.stopId
-        if (stopId) set.add(stopId)
+        if (ordered[i]?.stopId) set.add(ordered[i].stopId)
       }
     }
     return set
@@ -468,8 +246,7 @@ export function HomePage() {
       const destIdx = ordered.findIndex((s) => s.stopId === destination)
       if (destIdx <= 0) continue
       for (let i = 0; i < destIdx; i++) {
-        const stopId = ordered[i]?.stopId
-        if (stopId) set.add(stopId)
+        if (ordered[i]?.stopId) set.add(ordered[i].stopId)
       }
     }
     return set
@@ -489,19 +266,19 @@ export function HomePage() {
         const fromIdx = ordered.findIndex((s) =>
           fromStop
             ? s.stopId === fromStop.id
-            : s.stop?.name.toLowerCase().includes(corridor.fromQuery.toLowerCase())
+            : s.stop?.name
+                .toLowerCase()
+                .includes(corridor.fromQuery.toLowerCase())
         )
         const toIdx = ordered.findIndex((s) =>
           toStop
             ? s.stopId === toStop.id
-            : s.stop?.name.toLowerCase().includes(corridor.toQuery.toLowerCase())
+            : s.stop?.name
+                .toLowerCase()
+                .includes(corridor.toQuery.toLowerCase())
         )
         return fromIdx !== -1 && toIdx !== -1 && fromIdx < toIdx
       })
-
-      const sortedByDep = [...matchingTrips].sort(
-        (a, b) => new Date(a.departureTime).getTime() - new Date(b.departureTime).getTime()
-      )
 
       const lowestFare =
         matchingTrips.length > 0
@@ -512,7 +289,7 @@ export function HomePage() {
         (t) => t.status === "IN_PROGRESS" || liveBusIds.has(t.busId)
       )
 
-      const nextTrip = sortedByDep[0]
+      const nextTrip = matchingTrips[0]
 
       return {
         ...corridor,
@@ -531,22 +308,6 @@ export function HomePage() {
     })
   }, [stops, activeTrips, liveBusIds])
 
-  const liveCoachCount = liveBusIds.size
-  const scheduledDeparturesCount = activeTrips.length
-
-  const telemetrySummary = useMemo(() => {
-    if (liveCoachCount > 0 && scheduledDeparturesCount > 0) {
-      return `${liveCoachCount} ${liveCoachCount === 1 ? "coach" : "coaches"} live · ${scheduledDeparturesCount} scheduled ${scheduledDeparturesCount === 1 ? "departure" : "departures"}`
-    }
-    if (scheduledDeparturesCount > 0) {
-      return `${scheduledDeparturesCount} scheduled ${scheduledDeparturesCount === 1 ? "departure" : "departures"} across corridors`
-    }
-    if (liveCoachCount > 0) {
-      return `${liveCoachCount} ${liveCoachCount === 1 ? "coach" : "coaches"} broadcasting live GPS`
-    }
-    return "Express intercity coach network active"
-  }, [liveCoachCount, scheduledDeparturesCount])
-
   const handleSwap = () => {
     if (!source && !destination) return
     setSource(destination)
@@ -557,7 +318,7 @@ export function HomePage() {
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault()
     if (!source || !destination) {
-      toast.error("Please select both origin and destination terminals")
+      toast.error("Select both origin and destination terminals")
       return
     }
     if (source === destination) {
@@ -570,27 +331,6 @@ export function HomePage() {
     navigate(`/search?${params.toString()}`)
   }
 
-  const setDatePreset = (daysFromToday: number) => {
-    setDate(addDays(new Date(), daysFromToday))
-  }
-
-  const fillCorridor = (fromQuery: string, toQuery: string) => {
-    const s = stops?.find((item) =>
-      item.name.toLowerCase().includes(fromQuery.toLowerCase())
-    )
-    const d = stops?.find((item) =>
-      item.name.toLowerCase().includes(toQuery.toLowerCase())
-    )
-    if (s && d) {
-      setSource(s.id)
-      setDestination(d.id)
-      window.scrollTo({ top: 0, behavior: "smooth" })
-      toast.info(`Loaded corridor: ${s.name} → ${d.name}`, { duration: 1800 })
-    } else {
-      navigate("/search")
-    }
-  }
-
   const searchCorridorDirect = (
     fromStopId: string | undefined,
     toStopId: string | undefined,
@@ -599,10 +339,14 @@ export function HomePage() {
   ) => {
     const sId =
       fromStopId ||
-      stops?.find((item) => item.name.toLowerCase().includes(fromQuery.toLowerCase()))?.id
+      stops?.find((item) =>
+        item.name.toLowerCase().includes(fromQuery.toLowerCase())
+      )?.id
     const dId =
       toStopId ||
-      stops?.find((item) => item.name.toLowerCase().includes(toQuery.toLowerCase()))?.id
+      stops?.find((item) =>
+        item.name.toLowerCase().includes(toQuery.toLowerCase())
+      )?.id
 
     if (sId && dId) {
       const params = new URLSearchParams({ source: sId, destination: dId })
@@ -613,356 +357,442 @@ export function HomePage() {
     }
   }
 
+  const scrollToSearch = () => {
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    })
+  }
+
   const today = new Date()
 
   return (
-    <div className="flex flex-col min-h-screen">
-      {/* Hero Section */}
-      <section className="relative w-full py-14 md:py-20 lg:py-24 overflow-hidden bg-background border-b border-border/60">
-        <div className="container relative mx-auto px-4 sm:px-6">
-          <div className="flex flex-col items-center space-y-7 text-center max-w-4xl mx-auto">
-            {/* Live Network Pulse Pill */}
+    <div className="flex flex-col">
+      {/* Swiss Rail Hero */}
+      <section className="border-b border-border bg-background py-10 sm:py-14 lg:py-16">
+        <div className="container mx-auto space-y-8 px-4 sm:px-6">
+          <div className="grid items-center gap-8 lg:grid-cols-[1.15fr_0.85fr] lg:gap-10">
+            {/* Left: Editorial Headline */}
             <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, ease: EASE_OUT }}
-              className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-secondary/80 border border-border text-foreground text-xs font-medium shadow-2xs"
+              initial={{ opacity: 0, transform: "translateY(8px)" }}
+              animate={{ opacity: 1, transform: "translateY(0px)" }}
+              transition={{ duration: 0.22, ease: EASE_OUT }}
+              className="space-y-4 text-left"
             >
-              <span className="flex h-2 w-2 relative">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-              </span>
-              <span className="font-mono text-[11px] font-semibold text-foreground tracking-wide">
-                LIVE NETWORK
-              </span>
-              <span className="text-muted-foreground">·</span>
-              <span className="text-muted-foreground text-xs tabular-nums">
-                {telemetrySummary}
-              </span>
-            </motion.div>
+              <div className="inline-flex items-center gap-2 rounded-full border border-border bg-secondary/70 px-3 py-1 text-xs font-medium text-foreground">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                <span className="font-mono tabular-nums">
+                  {liveBusIds.size > 0
+                    ? `${liveBusIds.size} live`
+                    : `${activeTrips.length} scheduled`}
+                </span>
+                <span className="text-muted-foreground">·</span>
+                <span className="text-muted-foreground">
+                  Bangalore express corridors
+                </span>
+              </div>
 
-            {/* Main Headline */}
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.24, delay: 0.04, ease: EASE_OUT }}
-              className="space-y-4"
-            >
-              <h1 className="text-4xl font-black tracking-tight sm:text-5xl md:text-6xl text-foreground leading-[1.06]">
+              <h1 className="max-w-2xl text-3xl font-extrabold tracking-tight text-foreground sm:text-5xl lg:leading-[1.06]">
                 Precision intercity coaches, tracked to the second.
               </h1>
-              <p className="mx-auto max-w-[600px] text-muted-foreground text-base sm:text-lg font-normal leading-relaxed">
-                Reserve your exact seat online, board curbside in 15 minutes, and follow every coach live across Bangalore express corridors.
+
+              <p className="max-w-xl text-base leading-relaxed text-muted-foreground">
+                Reserve your exact seat on an interactive coach map, board with a
+                QR pass, and follow live telemetry right to the stop.
               </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Button
+                  type="button"
+                  onClick={() => navigate("/track")}
+                  variant="outline"
+                  className="rounded-xl text-xs font-semibold gap-1.5"
+                >
+                  <Radio className="h-3.5 w-3.5 text-success" />
+                  Open live radar
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => navigate("/search")}
+                  variant="ghost"
+                  className="rounded-xl text-xs font-semibold gap-1.5 text-muted-foreground hover:text-foreground"
+                >
+                  View full timetable
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </motion.div>
 
-            {/* Smart Transit Search Dock */}
+            {/* Right: Live Swiss Timetable Preview Card */}
             <motion.div
-              initial={{ opacity: 0, y: 12, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ duration: 0.26, delay: 0.08, ease: EASE_OUT }}
-              className="w-full max-w-4xl mt-2"
+              initial={{ opacity: 0, transform: "translateY(10px)" }}
+              animate={{ opacity: 1, transform: "translateY(0px)" }}
+              transition={{ duration: 0.24, delay: 0.04, ease: EASE_OUT }}
+              className="card-luxe overflow-hidden rounded-2xl"
             >
-              <Card className="card-luxe rounded-3xl overflow-hidden shadow-xl">
-                <CardContent className="p-5 sm:p-7 space-y-5">
-                  <form onSubmit={handleSearch} className="space-y-5">
-                    <div className="grid gap-3 md:grid-cols-[1fr_auto_1fr_1fr] items-center text-left relative">
-                      {/* Departure Terminal */}
-                      <StationSelector
-                        id="source"
-                        label="Departure Terminal"
-                        placeholder="Select origin terminal"
-                        value={source}
-                        onChange={setSource}
-                        stops={stops}
-                        icon={<MapPin className="h-4 w-4 text-primary" />}
-                        oppositeStopId={destination}
-                        oppositeRoleLabel="Destination"
-                        directReachableIds={reachableOrigins}
-                      />
+              <div className="flex items-center justify-between border-b border-border bg-secondary/50 px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <Clock className="h-3.5 w-3.5 text-primary-ink" />
+                  Next departures
+                </div>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {format(today, "EEE, MMM d")}
+                </span>
+              </div>
 
-                      {/* Spring-Rotated Swap Button */}
-                      <div className="flex items-center justify-center">
-                        <button
-                          type="button"
-                          onClick={handleSwap}
-                          disabled={!source && !destination}
-                          title="Swap Origin & Destination"
-                          aria-label="Swap origin and destination terminals"
-                          className="h-10 w-10 rounded-full border border-border bg-card hover:bg-secondary text-muted-foreground hover:text-foreground transition-[transform,background-color,border-color,color] duration-150 flex items-center justify-center cursor-pointer active:scale-[0.95] disabled:opacity-45 disabled:cursor-not-allowed shadow-2xs"
-                        >
-                          <motion.span
-                            animate={{ rotate: swapRotation }}
-                            transition={SWAP_SPRING}
-                            className="inline-flex items-center justify-center"
-                          >
-                            <ArrowLeftRight className="h-4 w-4" />
-                          </motion.span>
-                        </button>
+              {tripsLoading ? (
+                <div className="divide-y divide-border p-4 space-y-3">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="flex items-center justify-between pt-3 first:pt-0"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="h-4 w-36 rounded bg-muted animate-pulse" />
+                        <div className="h-3 w-24 rounded bg-muted/70 animate-pulse" />
                       </div>
-
-                      {/* Destination Terminal */}
-                      <StationSelector
-                        id="destination"
-                        label="Destination Terminal"
-                        placeholder="Select arrival terminal"
-                        value={destination}
-                        onChange={setDestination}
-                        stops={stops}
-                        icon={<Compass className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
-                        oppositeStopId={source}
-                        oppositeRoleLabel="Origin"
-                        directReachableIds={reachableDestinations}
-                      />
-
-                      {/* Date Picker */}
-                      <div className="relative">
-                        <Popover open={dateOpen} onOpenChange={setDateOpen}>
-                          <PopoverTrigger asChild>
-                            <button
-                              id="date"
-                              type="button"
-                              className={cn(
-                                "flex h-14 w-full items-center justify-between rounded-2xl border border-input bg-card px-4 text-left transition-[border-color,box-shadow,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer shadow-2xs group",
-                                dateOpen && "ring-2 ring-ring border-foreground/30"
-                              )}
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
-                                  <CalendarIcon className="h-4 w-4" />
-                                </div>
-                                <div className="flex flex-col min-w-0">
-                                  <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider leading-tight">
-                                    Journey Date
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      "text-sm font-semibold truncate leading-tight mt-0.5 tabular-nums",
-                                      date ? "text-foreground" : "text-muted-foreground"
-                                    )}
-                                  >
-                                    {date ? format(date, "EEE, MMM d") : "Flexible (Any date)"}
-                                  </span>
-                                </div>
-                              </div>
-                              <ChevronDown
-                                className={cn(
-                                  "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground",
-                                  dateOpen && "rotate-180"
-                                )}
-                              />
-                            </button>
-                          </PopoverTrigger>
-                          <PopoverContent
-                            className="w-auto p-0 rounded-2xl border-border bg-card shadow-2xl"
-                            align="start"
-                          >
-                            <Calendar
-                              mode="single"
-                              selected={date}
-                              onSelect={(selectedDate) => {
-                                setDate(selectedDate)
-                                setDateOpen(false)
-                              }}
-                              initialFocus
-                            />
-                          </PopoverContent>
-                        </Popover>
-                      </div>
+                      <div className="h-5 w-14 rounded bg-muted animate-pulse" />
                     </div>
+                  ))}
+                </div>
+              ) : timetableRows.length > 0 ? (
+                <div className="divide-y divide-border">
+                  {timetableRows.map((trip) => {
+                    const { origin, destination: dest } =
+                      extractOriginDestination(trip)
+                    const isLive =
+                      trip.status === "IN_PROGRESS" ||
+                      liveBusIds.has(trip.busId)
+                    const depTime = new Date(trip.departureTime)
+                    const timeLabel = !Number.isNaN(depTime.getTime())
+                      ? depTime.toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : "TBA"
+                    const fare = getTripLowestFare(trip)
 
-                    {/* Date Quick Presets & Submit CTA */}
-                    <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-3 border-t border-border/60">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="text-muted-foreground text-[11px] font-medium mr-1">
-                          Quick date:
-                        </span>
-                        {[
-                          { label: "Today", offset: 0 },
-                          { label: "Tomorrow", offset: 1 },
-                          { label: "In 3 days", offset: 3 },
-                        ].map((preset) => {
-                          const targetDate = addDays(today, preset.offset)
-                          const isSelectedPreset = date ? isSameDay(date, targetDate) : false
-                          return (
-                            <button
-                              key={preset.label}
-                              type="button"
-                              onClick={() => setDatePreset(preset.offset)}
-                              className={cn(
-                                "px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors duration-150 cursor-pointer",
-                                isSelectedPreset
-                                  ? "bg-primary text-primary-foreground border-primary"
-                                  : "bg-secondary/80 hover:bg-secondary text-foreground border-border/80"
-                              )}
-                            >
-                              {preset.label}
-                            </button>
-                          )
-                        })}
-                        {date && (
-                          <button
-                            type="button"
-                            onClick={() => setDate(undefined)}
-                            className="px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2 cursor-pointer"
-                          >
-                            Any date
-                          </button>
-                        )}
-                      </div>
-
-                      <Button
-                        type="submit"
-                        size="lg"
-                        className="w-full sm:w-auto h-12 px-7 font-bold text-sm rounded-xl gap-2 cursor-pointer"
+                    return (
+                      <button
+                        key={trip.id}
+                        type="button"
+                        onClick={() => navigate(`/booking/${trip.id}`)}
+                        className="btn-tactile flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-secondary/60 cursor-pointer"
                       >
-                        <Bus className="w-4 h-4" /> Search Coaches
-                      </Button>
-                    </div>
-                  </form>
-
-                  {/* Popular Route Fast-Links */}
-                  {stops && stops.length > 0 && (
-                    <div className="pt-3 border-t border-dashed border-border/60 flex flex-wrap items-center gap-2 text-xs text-left">
-                      <span className="text-muted-foreground font-medium text-[11px]">
-                        Quick corridors:
-                      </span>
-                      {QUICK_CORRIDORS.map((route) => {
-                        const fromStop = stops.find((s) =>
-                          s.name.toLowerCase().includes(route.from.toLowerCase())
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-xs font-semibold tabular-nums text-primary-ink shrink-0">
+                              {timeLabel}
+                            </span>
+                            <span className="truncate text-sm font-semibold text-foreground">
+                              {origin} → {dest}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                            <span className="font-mono">
+                              {trip.bus?.number || "Coach"}
+                            </span>
+                            <span>·</span>
+                            <span
+                              className={cn(
+                                "font-medium",
+                                isLive ? "text-success" : "text-muted-foreground"
+                              )}
+                            >
+                              {isLive ? "Live GPS" : trip.status.replace("_", " ")}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs font-semibold tabular-nums text-foreground shrink-0">
+                          ₹{fare}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {EXPRESS_CORRIDORS.map((corridor) => (
+                    <button
+                      key={corridor.tag}
+                      type="button"
+                      onClick={() =>
+                        searchCorridorDirect(
+                          undefined,
+                          undefined,
+                          corridor.fromQuery,
+                          corridor.toQuery
                         )
-                        const toStop = stops.find((s) =>
-                          s.name.toLowerCase().includes(route.to.toLowerCase())
-                        )
-                        if (!fromStop || !toStop) return null
-                        const isActiveCorridor =
-                          source === fromStop.id && destination === toStop.id
-
-                        return (
-                          <button
-                            key={route.label}
-                            type="button"
-                            onClick={() => {
-                              setSource(fromStop.id)
-                              setDestination(toStop.id)
-                            }}
-                            className={cn(
-                              "px-3 py-1 rounded-full border text-[11px] font-medium transition-colors duration-150 text-left cursor-pointer",
-                              isActiveCorridor
-                                ? "bg-primary/10 text-primary border-primary/35 font-semibold"
-                                : "bg-secondary hover:bg-accent text-foreground border-border"
-                            )}
-                          >
-                            {route.label} ({fromStop.name} → {toStop.name})
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+                      }
+                      className="btn-tactile flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-secondary/60 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-foreground">
+                          {corridor.from} → {corridor.to}
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {corridor.frequency} · {corridor.coachSpec}
+                        </div>
+                      </div>
+                      <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </motion.div>
           </div>
+
+          {/* Search Dock */}
+          <Card className="card-luxe rounded-2xl shadow-md">
+            <CardContent className="p-4 sm:p-6">
+              <form onSubmit={handleSearch} className="space-y-4">
+                <div className="grid items-center gap-2.5 md:grid-cols-[1fr_auto_1fr_1fr]">
+                  <StopPicker
+                    id="source"
+                    label="Departure"
+                    placeholder="Select origin terminal"
+                    value={source}
+                    stops={stops}
+                    onChange={setSource}
+                    icon={<MapPin className="h-4 w-4 text-primary-ink" />}
+                    oppositeStopId={destination}
+                    oppositeRoleLabel="Destination"
+                    directReachableIds={reachableOrigins}
+                    getSubtext={getStationSubtext}
+                  />
+
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleSwap}
+                      disabled={!source && !destination}
+                      title="Swap origin and destination"
+                      aria-label="Swap origin and destination terminals"
+                      className="btn-tactile flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                    >
+                      <motion.span
+                        animate={{ rotate: swapRotation }}
+                        transition={TAB_SPRING}
+                        className="inline-flex items-center justify-center"
+                      >
+                        <ArrowLeftRight className="h-4 w-4" />
+                      </motion.span>
+                    </button>
+                  </div>
+
+                  <StopPicker
+                    id="destination"
+                    label="Destination"
+                    placeholder="Select arrival terminal"
+                    value={destination}
+                    stops={stops}
+                    onChange={setDestination}
+                    icon={<Compass className="h-4 w-4 text-success" />}
+                    oppositeStopId={source}
+                    oppositeRoleLabel="Origin"
+                    directReachableIds={reachableDestinations}
+                    getSubtext={getStationSubtext}
+                  />
+
+                  <Popover open={dateOpen} onOpenChange={setDateOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        id="date"
+                        type="button"
+                        className={cn(
+                          "btn-tactile flex h-14 w-full items-center justify-between rounded-xl border border-input bg-card px-3.5 text-left shadow-2xs hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer group",
+                          dateOpen && "ring-2 ring-ring border-foreground/25"
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-foreground">
+                            <CalendarIcon className="h-4 w-4" />
+                          </div>
+                          <div className="flex min-w-0 flex-col">
+                            <span className="text-xs font-medium leading-tight text-muted-foreground">
+                              Journey date
+                            </span>
+                            <span
+                              className={cn(
+                                "mt-0.5 truncate font-mono text-sm font-semibold leading-tight tabular-nums",
+                                date ? "text-foreground" : "text-muted-foreground"
+                              )}
+                            >
+                              {date ? format(date, "EEE, MMM d") : "Any date"}
+                            </span>
+                          </div>
+                        </div>
+                        <ChevronDown
+                          className={cn(
+                            "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:text-foreground",
+                            dateOpen && "rotate-180"
+                          )}
+                        />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      className="w-auto rounded-xl border-border bg-popover p-0 shadow-xl"
+                      align="start"
+                    >
+                      <Calendar
+                        mode="single"
+                        selected={date}
+                        onSelect={(selectedDate) => {
+                          setDate(selectedDate)
+                          setDateOpen(false)
+                        }}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                </div>
+
+                <div className="flex flex-col items-stretch justify-between gap-3 border-t border-border pt-3.5 sm:flex-row sm:items-center">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-xs font-medium text-muted-foreground">
+                      Quick date:
+                    </span>
+                    {[
+                      { label: "Today", offset: 0 },
+                      { label: "Tomorrow", offset: 1 },
+                      { label: "In 3 days", offset: 3 },
+                    ].map((preset) => {
+                      const targetDate = addDays(today, preset.offset)
+                      const isSelected = date ? isSameDay(date, targetDate) : false
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setDate(targetDate)}
+                          className={cn(
+                            "btn-tactile rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer",
+                            isSelected
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-secondary/70 text-foreground hover:bg-secondary"
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                    {date && (
+                      <button
+                        type="button"
+                        onClick={() => setDate(undefined)}
+                        className="btn-tactile px-2 py-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground cursor-pointer"
+                      >
+                        Any date
+                      </button>
+                    )}
+                  </div>
+
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="h-11 rounded-xl px-6 text-sm font-semibold gap-2 sm:w-auto"
+                  >
+                    <Bus className="h-4 w-4" />
+                    Search coaches
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
         </div>
       </section>
 
       {/* Express Corridors Grid */}
-      <section className="py-16 md:py-20 border-b border-border/60 bg-card/30">
+      <section className="border-b border-border bg-card/40 py-14 sm:py-16">
         <div className="container mx-auto px-4 sm:px-6">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-10 gap-4 text-left">
+          <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
-              <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-foreground">
-                Express Corridors
+              <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+                Express corridors
               </h2>
-              <p className="text-sm text-muted-foreground mt-1">
-                Click a corridor to load it above, or jump straight to live departures.
+              <p className="mt-1 text-sm text-muted-foreground">
+                Direct intercity routes with live GPS coverage and upfront fares.
               </p>
             </div>
             <Button
               variant="outline"
-              className="self-start sm:self-auto font-semibold rounded-xl text-xs gap-1.5 cursor-pointer"
+              className="self-start rounded-xl text-xs font-semibold gap-1.5 sm:self-auto"
               onClick={() => navigate("/search")}
             >
-              Explore All Schedules <ArrowRight className="w-3.5 h-3.5" />
+              All schedules
+              <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           </div>
 
-          <div className="grid gap-5 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-3">
             {corridorStats.map((corridor) => (
               <Card
                 key={corridor.tag}
-                className="group card-luxe card-luxe-hover rounded-3xl overflow-hidden text-left"
+                className="group card-luxe card-luxe-hover overflow-hidden rounded-2xl"
               >
-                <CardContent className="p-6 flex flex-col justify-between h-full space-y-5">
+                <CardContent className="flex h-full flex-col justify-between space-y-5 p-5">
                   <div>
-                    <div className="flex justify-between items-center gap-2 mb-3">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Badge variant="secondary" className="text-[10px] font-semibold tracking-wide">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Badge variant="secondary" className="text-xs font-medium">
                           {corridor.tag}
                         </Badge>
                         {corridor.hasLiveCoach && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
+                            <span
+                              className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                              aria-hidden="true"
+                            />
                             Live
                           </span>
                         )}
                       </div>
-                      <span className="font-mono font-bold text-foreground text-lg tracking-tight tabular-nums shrink-0">
+                      <span className="shrink-0 font-mono text-base font-bold tabular-nums text-foreground">
                         From ₹{corridor.lowestFare}
                       </span>
                     </div>
 
-                    <div className="font-bold text-base sm:text-lg text-foreground flex items-center gap-2 mt-2">
+                    <div className="flex items-center gap-2 text-base font-bold text-foreground">
                       <span className="truncate">{corridor.from}</span>
-                      <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
+                      <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5" />
                       <span className="truncate">{corridor.to}</span>
                     </div>
 
-                    <div className="text-xs text-muted-foreground font-normal mt-1">
+                    <p className="mt-1 text-xs text-muted-foreground">
                       {corridor.coachSpec}
-                    </div>
+                    </p>
                   </div>
 
-                  <div className="space-y-3 pt-3 border-t border-border/60">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-                      <span className="flex items-center gap-1.5 font-medium">
-                        <Clock className="w-3.5 h-3.5" />
+                  <div className="space-y-3 border-t border-border pt-3">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1.5 font-medium tabular-nums">
+                        <Clock className="h-3.5 w-3.5" />
                         {corridor.departuresCount > 0
                           ? `${corridor.departuresCount} departure${corridor.departuresCount === 1 ? "" : "s"}`
                           : corridor.frequency}
                       </span>
                       {corridor.nextDepartureLabel && (
-                        <span className="font-mono text-[11px] font-semibold text-foreground">
+                        <span className="font-mono font-semibold tabular-nums text-foreground">
                           Next {corridor.nextDepartureLabel}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => fillCorridor(corridor.fromQuery, corridor.toQuery)}
-                        className="text-[11px] font-semibold text-muted-foreground hover:text-foreground underline underline-offset-4 cursor-pointer transition-colors"
-                      >
-                        Fill search bar
-                      </button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="rounded-xl text-xs font-semibold gap-1.5 shrink-0"
-                        onClick={() =>
-                          searchCorridorDirect(
-                            corridor.fromStopId,
-                            corridor.toStopId,
-                            corridor.fromQuery,
-                            corridor.toQuery
-                          )
-                        }
-                      >
-                        Search Corridor <ArrowRight className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="w-full rounded-xl text-xs font-semibold gap-1.5"
+                      onClick={() =>
+                        searchCorridorDirect(
+                          corridor.fromStopId,
+                          corridor.toStopId,
+                          corridor.fromQuery,
+                          corridor.toQuery
+                        )
+                      }
+                    >
+                      View departures
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 </CardContent>
               </Card>
@@ -971,35 +801,37 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* The Transit Experience Showcase */}
-      <section className="py-16 md:py-20 border-b border-border/60 bg-background">
+      {/* Experience Pillars */}
+      <section className="border-b border-border bg-background py-14 sm:py-16">
         <div className="container mx-auto px-4 sm:px-6">
-          <div className="max-w-2xl mb-10 text-left space-y-2">
-            <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-foreground">
-              The Transit Experience
+          <div className="mb-8 max-w-2xl space-y-1.5">
+            <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              Built for predictable travel
             </h2>
-            <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-              Every departure combines live coach telemetry, guaranteed seat selection, and curbside boarding.
+            <p className="text-sm text-muted-foreground">
+              Live telemetry, exact seat holds, and paperless boarding across every route.
             </p>
           </div>
 
-          <div className="grid gap-5 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-3">
             {EXPERIENCE_PILLARS.map((pillar) => {
               const Icon = pillar.icon
               return (
                 <div
                   key={pillar.title}
-                  className="flex flex-col p-6 rounded-3xl bg-card border border-border space-y-4 shadow-2xs text-left"
+                  className="card-luxe flex flex-col space-y-3 rounded-2xl p-5"
                 >
-                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary border border-primary/15">
-                    <Icon className="w-5 h-5" />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-primary/10 text-primary-ink">
+                    <Icon className="h-5 w-5" />
                   </div>
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] font-mono font-semibold text-muted-foreground tracking-wider">
-                      {pillar.eyebrow}
+                  <div className="space-y-1">
+                    <span className="text-xs font-medium text-primary-ink">
+                      {pillar.label}
                     </span>
-                    <h3 className="text-lg font-bold text-foreground">{pillar.title}</h3>
-                    <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                    <h3 className="text-base font-bold text-foreground">
+                      {pillar.title}
+                    </h3>
+                    <p className="text-sm leading-relaxed text-muted-foreground">
                       {pillar.description}
                     </p>
                   </div>
@@ -1008,16 +840,19 @@ export function HomePage() {
             })}
           </div>
 
-          {/* Cabin Hardware Strip */}
-          <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 p-5 rounded-2xl bg-secondary/50 border border-border text-left">
+          <div className="mt-5 grid grid-cols-2 gap-4 rounded-2xl border border-border bg-secondary/50 p-4 sm:grid-cols-4">
             {CABIN_FEATURES.map((item) => {
               const Icon = item.icon
               return (
                 <div key={item.label} className="flex items-center gap-3">
-                  <Icon className="w-4 h-4 text-primary shrink-0" />
-                  <div>
-                    <div className="text-xs font-semibold text-foreground">{item.label}</div>
-                    <div className="text-[11px] text-muted-foreground">{item.detail}</div>
+                  <Icon className="h-4 w-4 shrink-0 text-primary-ink" />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-foreground">
+                      {item.label}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {item.detail}
+                    </div>
                   </div>
                 </div>
               )
@@ -1026,159 +861,180 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* Direct Benchmark Comparison Table */}
-      <section className="py-16 md:py-20 border-b border-border/60 bg-card/20">
-        <div className="container mx-auto px-4 sm:px-6 max-w-5xl">
-          <div className="text-center max-w-2xl mx-auto mb-10 space-y-2">
-            <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-foreground">
-              Direct Benchmark
+      {/* Responsive Benchmark Comparison */}
+      <section className="border-b border-border bg-card/30 py-14 sm:py-16">
+        <div className="container mx-auto max-w-5xl px-4 sm:px-6">
+          <div className="mx-auto mb-8 max-w-2xl space-y-1.5 text-center">
+            <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              How Buzo compares
             </h2>
-            <p className="text-sm sm:text-base text-muted-foreground">
-              How Buzo express coaches compare with short-haul flights and standard commercial buses.
+            <p className="text-sm text-muted-foreground">
+              Side-by-side against short-haul flights and standard commercial buses.
             </p>
           </div>
 
-          <div className="overflow-x-auto rounded-3xl border border-border bg-card shadow-xs">
-            <table className="w-full text-left text-xs sm:text-sm border-collapse min-w-[600px]">
+          {/* Mobile stacked cards (< md) — no forced horizontal scroll */}
+          <div className="space-y-3 md:hidden">
+            {BENCHMARK_ROWS.map((row) => (
+              <div
+                key={row.dimension}
+                className="card-luxe rounded-2xl p-4 space-y-2.5"
+              >
+                <div className="text-sm font-bold text-foreground">
+                  {row.dimension}
+                </div>
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-3 rounded-lg bg-primary/8 px-3 py-2 border border-primary/15">
+                    <span className="font-semibold text-primary-ink shrink-0">
+                      Buzo
+                    </span>
+                    <span className="text-right font-medium text-foreground">
+                      {row.buzo}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3">
+                    <span className="text-muted-foreground shrink-0">Flights</span>
+                    <span className="text-right text-muted-foreground">
+                      {row.flight}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3">
+                    <span className="text-muted-foreground shrink-0">
+                      Standard buses
+                    </span>
+                    <span className="text-right text-muted-foreground">
+                      {row.bus}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop table (md+) */}
+          <div className="hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs md:block">
+            <table className="w-full border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-border bg-secondary/50">
-                  <th className="p-4 sm:p-5 font-semibold text-muted-foreground uppercase text-[10px] tracking-wider">
-                    Travel Dimension
+                <tr className="border-b border-border bg-secondary/60">
+                  <th className="p-4 text-xs font-semibold text-muted-foreground">
+                    Dimension
                   </th>
-                  <th className="p-4 sm:p-5 font-bold text-foreground bg-primary/[0.06] border-x border-primary/15">
+                  <th className="border-x border-primary/15 bg-primary/6 p-4 font-bold text-foreground">
                     <div className="flex items-center gap-1.5">
-                      <Bus className="w-4 h-4 text-primary" />
-                      <span>Buzo Smart Transit</span>
+                      <Bus className="h-4 w-4 text-primary-ink" />
+                      <span>Buzo</span>
                     </div>
                   </th>
-                  <th className="p-4 sm:p-5 font-semibold text-muted-foreground">
+                  <th className="p-4 font-semibold text-muted-foreground">
                     <div className="flex items-center gap-1.5">
-                      <Plane className="w-4 h-4 text-muted-foreground" />
-                      <span>Regional Flights</span>
+                      <Plane className="h-4 w-4" />
+                      <span>Regional flights</span>
                     </div>
                   </th>
-                  <th className="p-4 sm:p-5 font-semibold text-muted-foreground">
+                  <th className="p-4 font-semibold text-muted-foreground">
                     <div className="flex items-center gap-1.5">
-                      <Car className="w-4 h-4 text-muted-foreground" />
-                      <span>Standard Buses</span>
+                      <Car className="h-4 w-4" />
+                      <span>Standard buses</span>
                     </div>
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/60 tabular-nums">
-                <tr>
-                  <td className="p-4 sm:p-5 font-medium text-foreground">Boarding &amp; check-in</td>
-                  <td className="p-4 sm:p-5 font-semibold text-foreground bg-primary/[0.03] border-x border-primary/10">
-                    15-min curbside bay departure
-                  </td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">90–120 min security &amp; bag drop</td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">30–45 min terminal queue</td>
-                </tr>
-                <tr>
-                  <td className="p-4 sm:p-5 font-medium text-foreground">Seat selection</td>
-                  <td className="p-4 sm:p-5 font-semibold text-foreground bg-primary/[0.03] border-x border-primary/10">
-                    Reserved window/aisle · interactive map
-                  </td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Extra seat assignment fees</td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Unreserved or cramped pitch</td>
-                </tr>
-                <tr>
-                  <td className="p-4 sm:p-5 font-medium text-foreground">Live tracking</td>
-                  <td className="p-4 sm:p-5 font-semibold text-foreground bg-primary/[0.03] border-x border-primary/10">
-                    1-sec WebSocket GPS radar
-                  </td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Gate status boards only</td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">No real-time coach telemetry</td>
-                </tr>
-                <tr>
-                  <td className="p-4 sm:p-5 font-medium text-foreground">Power &amp; Wi-Fi</td>
-                  <td className="p-4 sm:p-5 font-semibold text-foreground bg-primary/[0.03] border-x border-primary/10">
-                    Onboard Wi-Fi + USB-C at every seat
-                  </td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Paid or unavailable short-haul</td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Shared or inactive outlets</td>
-                </tr>
-                <tr>
-                  <td className="p-4 sm:p-5 font-medium text-foreground">Fare transparency</td>
-                  <td className="p-4 sm:p-5 font-semibold text-foreground bg-primary/[0.03] border-x border-primary/10">
-                    Tiered upfront pricing · no hidden fees
-                  </td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Base fare + bag &amp; booking fees</td>
-                  <td className="p-4 sm:p-5 text-muted-foreground">Variable peak surge pricing</td>
-                </tr>
+              <tbody className="divide-y divide-border">
+                {BENCHMARK_ROWS.map((row) => (
+                  <tr key={row.dimension}>
+                    <td className="p-4 font-medium text-foreground">
+                      {row.dimension}
+                    </td>
+                    <td className="border-x border-primary/10 bg-primary/3 p-4 font-semibold text-foreground">
+                      {row.buzo}
+                    </td>
+                    <td className="p-4 text-muted-foreground">{row.flight}</td>
+                    <td className="p-4 text-muted-foreground">{row.bus}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
         </div>
       </section>
 
-      {/* Interactive FAQ */}
-      <section className="py-16 md:py-20 container mx-auto px-4 sm:px-6 max-w-3xl">
-        <div className="text-center mb-10 space-y-2">
-          <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-foreground">
+      {/* FAQ (GPU grid-rows transition) */}
+      <section className="container mx-auto max-w-3xl px-4 py-14 sm:px-6 sm:py-16">
+        <div className="mb-8 text-center">
+          <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
             Frequently asked questions
           </h2>
         </div>
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {FAQ_ITEMS.map((faq, fIdx) => {
             const isOpen = openFaq === fIdx
+            const panelId = `faq-panel-${fIdx}`
             return (
               <div
                 key={faq.q}
-                className="border border-border rounded-2xl bg-card overflow-hidden transition-colors duration-150"
+                className="overflow-hidden rounded-2xl border border-border bg-card"
               >
                 <button
                   type="button"
                   aria-expanded={isOpen}
+                  aria-controls={panelId}
                   onClick={() => setOpenFaq(isOpen ? null : fIdx)}
-                  className="w-full p-5 text-left font-semibold text-sm flex items-center justify-between gap-4 cursor-pointer hover:bg-secondary/40 transition-colors duration-150"
+                  className="btn-tactile flex w-full items-center justify-between gap-4 p-4 sm:p-5 text-left text-sm font-semibold text-foreground hover:bg-secondary/40 cursor-pointer"
                 >
-                  <span className="text-foreground">{faq.q}</span>
+                  <span>{faq.q}</span>
                   <ChevronDown
                     className={cn(
-                      "w-4 h-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
+                      "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
                       isOpen && "rotate-180 text-foreground"
                     )}
                   />
                 </button>
-                <AnimatePresence initial={false}>
-                  {isOpen && (
-                    <motion.div
-                      initial={{ height: 0, opacity: 0 }}
-                      animate={{ height: "auto", opacity: 1 }}
-                      exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.22, ease: EASE_OUT }}
-                      className="overflow-hidden"
-                    >
-                      <div className="px-5 pb-5 pt-2 text-xs sm:text-sm text-muted-foreground leading-relaxed border-t border-border/40">
-                        {faq.a}
-                      </div>
-                    </motion.div>
+                <div
+                  id={panelId}
+                  role="region"
+                  aria-hidden={!isOpen}
+                  className={cn(
+                    "grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
+                    isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
                   )}
-                </AnimatePresence>
+                >
+                  <div className="overflow-hidden">
+                    <div className="border-t border-border px-4 pb-4 pt-3 text-sm leading-relaxed text-muted-foreground sm:px-5 sm:pb-5">
+                      {faq.a}
+                    </div>
+                  </div>
+                </div>
               </div>
             )
           })}
         </div>
       </section>
 
-      {/* Bottom CTA Banner */}
-      <section className="py-14 bg-secondary/40 border-t border-border/60">
-        <div className="container mx-auto px-4 sm:px-6 text-center space-y-4 max-w-xl">
-          <h2 className="text-2xl sm:text-3xl font-black text-foreground tracking-tight">
+      {/* Bottom CTA */}
+      <section className="border-t border-border bg-secondary/40 py-12">
+        <div className="container mx-auto max-w-xl space-y-4 px-4 text-center sm:px-6">
+          <h2 className="text-2xl font-bold tracking-tight text-foreground">
             Ready to book your next coach?
           </h2>
-          <p className="text-muted-foreground text-xs sm:text-sm leading-relaxed">
-            Browse live express departures across Bangalore and lock in your seat in under a minute.
+          <p className="text-sm text-muted-foreground">
+            Browse upcoming departures and lock in your seat in under a minute.
           </p>
-          <div className="pt-1 flex justify-center gap-3">
+          <div className="flex flex-wrap justify-center gap-3 pt-1">
             <Button
               size="lg"
-              className="h-11 px-7 font-bold text-sm rounded-xl cursor-pointer"
+              className="h-11 rounded-xl px-6 text-sm font-semibold"
               onClick={() => navigate("/search")}
             >
-              Browse All Schedules
+              Browse schedules
+            </Button>
+            <Button
+              size="lg"
+              variant="outline"
+              className="h-11 rounded-xl px-6 text-sm font-semibold"
+              onClick={scrollToSearch}
+            >
+              Back to search
             </Button>
           </div>
         </div>

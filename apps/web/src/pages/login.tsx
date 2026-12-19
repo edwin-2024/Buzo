@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
+import axios from "axios"
 import { motion } from "motion/react"
 import { Bus, Eye, EyeOff, Loader2, Shield, Sparkles, Truck, User } from "lucide-react"
 import { toast } from "sonner"
@@ -16,19 +17,9 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { api } from "@/lib/axios"
+import { ADMIN_PORTAL_URL, DRIVER_PORTAL_URL, getSafeRedirect } from "@/lib/env"
+import { EASE_OUT } from "@/lib/motion"
 import { useAuthStore } from "@/stores/auth.store"
-
-const ADMIN_PORTAL_URL = (import.meta.env.VITE_ADMIN_URL || "http://localhost:5174").replace(/\/$/, "")
-const DRIVER_PORTAL_URL = (import.meta.env.VITE_DRIVER_URL || "http://localhost:5175").replace(/\/$/, "")
-const EASE_OUT = [0.23, 1, 0.32, 1] as const
-
-function getSafeRedirect(raw: string | null): string {
-  if (!raw) return "/"
-  if (raw.startsWith("/") && !raw.startsWith("//") && !raw.startsWith("/\\")) {
-    return raw
-  }
-  return "/"
-}
 
 export function LoginPage() {
   const [email, setEmail] = useState("")
@@ -40,7 +31,7 @@ export function LoginPage() {
   const { login } = useAuthStore()
 
   const rawRedirect = searchParams.get("redirect")
-  const redirectTarget = getSafeRedirect(rawRedirect)
+  const redirectTarget = getSafeRedirect(rawRedirect) || "/"
   const registerHref = rawRedirect
     ? `/register?redirect=${encodeURIComponent(redirectTarget)}`
     : "/register"
@@ -50,7 +41,7 @@ export function LoginPage() {
     try {
       const { data } = await api.post("/auth/login", { email: eEmail, password: ePass })
       login(data.user, data.token)
-      toast.success(`Welcome back, ${data.user.name}!`)
+      toast.success(`Welcome back, ${data.user.name}`)
       if (data.user.role === "ADMIN") {
         window.location.href = ADMIN_PORTAL_URL
       } else if (data.user.role === "DRIVER") {
@@ -58,8 +49,11 @@ export function LoginPage() {
       } else {
         navigate(redirectTarget, { replace: true })
       }
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to login")
+    } catch (error) {
+      const msg = axios.isAxiosError(error)
+        ? (error.response?.data as { message?: string } | undefined)?.message
+        : undefined
+      toast.error(msg || "Failed to log in")
     } finally {
       setLoading(false)
     }
@@ -72,9 +66,10 @@ export function LoginPage() {
 
   const fillDemo = (role: "PASSENGER" | "DRIVER" | "ADMIN") => {
     if (role === "PASSENGER") {
+      if (!import.meta.env.DEV) return
       setEmail("passenger@buzo.com")
       setPassword("password123")
-      loginWithCreds("passenger@buzo.com", "password123")
+      void loginWithCreds("passenger@buzo.com", "password123")
     } else if (role === "DRIVER") {
       window.location.href = `${DRIVER_PORTAL_URL}/login`
     } else {
@@ -83,128 +78,132 @@ export function LoginPage() {
   }
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden">
-      {/* Ambient background glow */}
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[350px] bg-primary/10 rounded-full blur-[140px] pointer-events-none" />
-
+    <div className="flex min-h-[calc(100dvh-60px-120px)] items-center justify-center px-4 py-12">
       <motion.div
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: EASE_OUT }}
-        className="w-full max-w-md relative"
+        initial={{ opacity: 0, transform: "translateY(8px)" }}
+        animate={{ opacity: 1, transform: "translateY(0px)" }}
+        transition={{ duration: 0.2, ease: EASE_OUT }}
+        className="w-full max-w-md"
       >
-        <Card className="border-2 border-border/80 bg-card/90 backdrop-blur-xl shadow-2xl rounded-3xl overflow-hidden">
-          <CardHeader className="space-y-2 text-center pb-6 border-b border-border/50 bg-muted/10">
-            <div className="mx-auto w-12 h-12 rounded-2xl bg-gradient-to-tr from-primary to-blue-500 flex items-center justify-center text-primary-foreground shadow-lg shadow-primary/25 mb-1">
-              <Bus className="h-6 w-6" />
+        <Card className="card-luxe overflow-hidden rounded-2xl">
+          <CardHeader className="space-y-2 border-b border-border bg-secondary/40 pb-5 text-center">
+            <div className="mx-auto mb-1 flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <Bus className="h-5 w-5" />
             </div>
-            <CardTitle className="text-2xl font-black tracking-tight text-foreground">
-              Welcome to Buzo
+            <CardTitle className="text-2xl font-bold tracking-tight text-foreground">
+              Sign in to Buzo
             </CardTitle>
-            <CardDescription className="text-xs">
-              Sign in to manage bookings, download passes, and track coaches.
+            <CardDescription className="text-xs sm:text-sm">
+              Manage your bookings, boarding passes, and live tracking.
             </CardDescription>
           </CardHeader>
-          <CardContent className="pt-6 space-y-5">
-            {/* 1-Click Fast Demo Credentials Pill Box */}
-            <div className="space-y-2 bg-secondary/50 p-3.5 rounded-2xl border border-border/60">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-muted-foreground flex items-center gap-1.5 uppercase tracking-wider text-[10px]">
-                  <Sparkles className="w-3.5 h-3.5 text-primary" /> Instant Demo Sign-In
-                </span>
-                <span className="text-[10px] text-muted-foreground">Click to fill</span>
+
+          <CardContent className="space-y-5 pt-6">
+            {import.meta.env.DEV && (
+              <div className="space-y-2.5 rounded-xl border border-border bg-secondary/50 p-3.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <Sparkles className="h-3.5 w-3.5 text-primary-ink" />
+                    Demo accounts
+                  </span>
+                  <span className="text-muted-foreground">Dev only</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fillDemo("PASSENGER")}
+                    disabled={loading}
+                    className="btn-tactile flex items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-2 text-xs font-semibold text-foreground hover:border-primary/40 hover:bg-accent hover:text-accent-foreground disabled:opacity-50 cursor-pointer"
+                  >
+                    <User className="h-3.5 w-3.5 text-primary-ink" />
+                    Passenger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fillDemo("DRIVER")}
+                    disabled={loading}
+                    className="btn-tactile flex items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-2 text-xs font-semibold text-foreground hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-success disabled:opacity-50 cursor-pointer"
+                  >
+                    <Truck className="h-3.5 w-3.5 text-success" />
+                    Driver
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fillDemo("ADMIN")}
+                    disabled={loading}
+                    className="btn-tactile flex items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-2 text-xs font-semibold text-foreground hover:border-primary/40 hover:bg-accent hover:text-accent-foreground disabled:opacity-50 cursor-pointer"
+                  >
+                    <Shield className="h-3.5 w-3.5 text-primary-ink" />
+                    Admin
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => fillDemo("PASSENGER")}
-                  disabled={loading}
-                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-xl bg-background/80 hover:bg-primary hover:text-primary-foreground border border-border text-xs font-semibold transition-[transform,background-color,color,border-color,box-shadow] duration-150 cursor-pointer shadow-2xs text-muted-foreground hover:shadow-xs active:scale-[0.97]"
-                >
-                  <User className="w-3 h-3 text-primary" /> Passenger
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fillDemo("DRIVER")}
-                  disabled={loading}
-                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-xl bg-background/80 hover:bg-emerald-600 hover:text-white border border-border text-xs font-semibold transition-[transform,background-color,color,border-color,box-shadow] duration-150 cursor-pointer shadow-2xs text-muted-foreground hover:shadow-xs active:scale-[0.97]"
-                >
-                  <Truck className="w-3 h-3 text-emerald-500" /> Driver
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fillDemo("ADMIN")}
-                  disabled={loading}
-                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-xl bg-background/80 hover:bg-blue-600 hover:text-white border border-border text-xs font-semibold transition-[transform,background-color,color,border-color,box-shadow] duration-150 cursor-pointer shadow-2xs text-muted-foreground hover:shadow-xs active:scale-[0.97]"
-                >
-                  <Shield className="w-3 h-3 text-blue-500" /> Admin
-                </button>
-              </div>
-            </div>
+            )}
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-1.5">
-                <Label
-                  htmlFor="email"
-                  className="text-xs font-bold uppercase tracking-wider text-muted-foreground"
-                >
-                  Email Address
+                <Label htmlFor="email" className="text-xs font-medium text-foreground">
+                  Email address
                 </Label>
                 <Input
                   id="email"
                   type="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="passenger@buzo.com"
-                  className="h-11 rounded-xl bg-background/80"
+                  className="h-11 rounded-xl bg-background"
                   required
                 />
               </div>
               <div className="space-y-1.5">
-                <Label
-                  htmlFor="password"
-                  className="text-xs font-bold uppercase tracking-wider text-muted-foreground"
-                >
+                <Label htmlFor="password" className="text-xs font-medium text-foreground">
                   Password
                 </Label>
                 <div className="relative">
                   <Input
                     id="password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="h-11 rounded-xl bg-background/80 pr-10"
+                    placeholder="Enter password"
+                    className="h-11 rounded-xl bg-background pr-10"
                     required
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute right-3 top-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
               </div>
               <Button
                 type="submit"
-                className="w-full h-11 text-sm font-bold rounded-xl shadow-md shadow-primary/25"
+                className="h-11 w-full rounded-xl text-sm font-semibold"
                 disabled={loading}
               >
                 {loading ? (
                   <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Authenticating...
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Signing in...
                   </>
                 ) : (
-                  "Log In"
+                  "Log in"
                 )}
               </Button>
             </form>
           </CardContent>
-          <CardFooter className="flex justify-center text-xs text-muted-foreground border-t border-border/50 bg-muted/10 p-4">
+
+          <CardFooter className="flex justify-center border-t border-border bg-secondary/30 p-4 text-xs text-muted-foreground">
             Don&apos;t have an account?{" "}
-            <Link to={registerHref} className="text-primary hover:underline ml-1 font-bold">
+            <Link
+              to={registerHref}
+              className="ml-1 font-semibold text-primary-ink hover:underline"
+            >
               Sign up
             </Link>
           </CardFooter>

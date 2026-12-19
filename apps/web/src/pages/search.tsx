@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { AnimatePresence, motion } from "motion/react"
+import { LayoutGroup, motion } from "motion/react"
 import { addDays, format, isSameDay, parseISO } from "date-fns"
 import {
   AlertCircle,
@@ -10,7 +10,6 @@ import {
   ArrowUpDown,
   Bus,
   Calendar as CalendarIcon,
-  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -20,11 +19,9 @@ import {
   Moon,
   Radio,
   RotateCcw,
-  Search,
   Sparkles,
   Sun,
   Sunset,
-  X,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -33,237 +30,32 @@ import { Calendar } from "@/components/ui/calendar"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
+import { StopPicker } from "@/components/transit/stop-picker"
 import { api } from "@/lib/axios"
-import { resolveSeatPricing, type SeatPricingInput } from "@/lib/seat-pricing"
+import { EASE_OUT, TAB_SPRING } from "@/lib/motion"
+import {
+  getOrderedStops,
+  getTripFareRange,
+  type Stop,
+  type Trip,
+} from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
-interface Stop {
-  id: string
-  name: string
-  latitude?: number
-  longitude?: number
-}
-
-interface RouteStop {
-  stopId: string
-  order: number
-  distanceFromStart?: number
-  stop?: Stop
-}
-
-interface TripSeat extends SeatPricingInput {
-  id: string
-  seatNumber: number
-  status: "AVAILABLE" | "RESERVED" | "BOOKED"
-}
-
-interface Trip {
-  id: string
-  busId: string
-  departureTime: string
-  arrivalTime: string
-  status: "SCHEDULED" | "BOARDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"
-  bus?: {
-    id: string
-    number: string
-    capacity: number
-  }
-  route?: {
-    id: string
-    name: string
-    stops?: RouteStop[]
-    routeStops?: RouteStop[]
-  }
-  seats?: TripSeat[]
-}
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const
-const PILL_SPRING = { type: "spring" as const, duration: 0.35, bounce: 0.15 }
-
 const SORT_OPTIONS = [
-  { id: "departure", label: "Earliest Departure" },
-  { id: "duration", label: "Fastest Trip" },
-  { id: "availability", label: "Most Seats Available" },
+  { id: "departure", label: "Earliest departure" },
+  { id: "duration", label: "Fastest trip" },
+  { id: "availability", label: "Most seats left" },
 ] as const
 
 const TIME_WINDOWS = [
-  { id: "ALL", label: "Any Time", icon: null },
-  { id: "MORNING", label: "06:00–12:00", icon: Sun },
-  { id: "AFTERNOON", label: "12:00–18:00", icon: Sunset },
-  { id: "EVENING", label: "18:00–24:00", icon: Moon },
+  { id: "ALL", label: "Any time", icon: null },
+  { id: "MORNING", label: "06–12", icon: Sun },
+  { id: "AFTERNOON", label: "12–18", icon: Sunset },
+  { id: "EVENING", label: "18–24", icon: Moon },
 ] as const
 
 type SortBy = (typeof SORT_OPTIONS)[number]["id"]
 type TimeWindow = (typeof TIME_WINDOWS)[number]["id"]
-
-function getOrderedStops(trip: Trip): RouteStop[] {
-  const raw = trip.route?.stops || trip.route?.routeStops || []
-  return [...raw].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-}
-
-function getTripFareRange(trip: Trip): { minPrice: number; maxPrice: number } {
-  const allSeats = Array.isArray(trip.seats) ? trip.seats : []
-  const availableSeats = allSeats.filter((s) => s.status === "AVAILABLE")
-  const seatList = availableSeats.length > 0 ? availableSeats : allSeats
-  const prices =
-    seatList.length > 0
-      ? seatList.map((s) => resolveSeatPricing(s, s.seatNumber).price)
-      : Array.from(
-          { length: trip.bus?.capacity || 40 },
-          (_, i) => resolveSeatPricing(null, i + 1).price
-        )
-
-  const minPrice = Math.min(...prices)
-  const maxPrice = Math.max(...prices)
-  if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
-    return { minPrice: 599, maxPrice: 749 }
-  }
-  return { minPrice, maxPrice }
-}
-
-interface CompactStopPickerProps {
-  label: string
-  allLabel: string
-  value: string | null
-  stops: Stop[] | undefined
-  onSelect: (stopId: string | null) => void
-  icon: React.ReactNode
-  oppositeStopId?: string | null
-  oppositeLabel?: string
-}
-
-function CompactStopPicker({
-  label,
-  allLabel,
-  value,
-  stops,
-  onSelect,
-  icon,
-  oppositeStopId,
-  oppositeLabel,
-}: CompactStopPickerProps) {
-  const [open, setOpen] = useState(false)
-  const [query, setQuery] = useState("")
-
-  const selectedStop = useMemo(
-    () => stops?.find((s) => s.id === value),
-    [stops, value]
-  )
-
-  const filtered = useMemo(() => {
-    if (!stops) return []
-    const q = query.trim().toLowerCase()
-    if (!q) return stops
-    return stops.filter((s) => s.name.toLowerCase().includes(q))
-  }, [stops, query])
-
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen)
-        if (!nextOpen) setQuery("")
-      }}
-    >
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "flex h-11 w-full items-center justify-between rounded-xl border border-input bg-background px-3 text-left transition-[border-color,box-shadow] duration-150 hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
-            open && "ring-2 ring-ring border-foreground/30"
-          )}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="shrink-0">{icon}</span>
-            <div className="flex flex-col min-w-0">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground leading-none">
-                {label}
-              </span>
-              <span className="text-xs font-semibold text-foreground truncate mt-0.5">
-                {selectedStop ? selectedStop.name : allLabel}
-              </span>
-            </div>
-          </div>
-          <ChevronDown
-            className={cn(
-              "w-3.5 h-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
-              open && "rotate-180"
-            )}
-          />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[280px] p-2 rounded-2xl shadow-xl">
-        <div className="relative mb-2">
-          <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter terminals..."
-            className="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            autoFocus
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="Clear filter"
-              className="absolute right-2 top-2 text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-        <div className="max-h-56 overflow-y-auto space-y-0.5 pr-1">
-          <button
-            type="button"
-            onClick={() => {
-              onSelect(null)
-              setOpen(false)
-            }}
-            className={cn(
-              "flex w-full items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer",
-              !value ? "bg-secondary text-foreground font-semibold" : "hover:bg-secondary/60 text-muted-foreground"
-            )}
-          >
-            <span>{allLabel}</span>
-            {!value && <Check className="h-3.5 w-3.5 text-primary" />}
-          </button>
-          {filtered.map((stop) => {
-            const isSelected = stop.id === value
-            const isOpposite = stop.id === oppositeStopId
-            return (
-              <button
-                key={stop.id}
-                type="button"
-                disabled={isOpposite}
-                onClick={() => {
-                  onSelect(stop.id)
-                  setOpen(false)
-                }}
-                className={cn(
-                  "flex w-full items-center justify-between px-2.5 py-2 rounded-lg text-left text-xs transition-colors duration-150",
-                  isOpposite
-                    ? "opacity-45 cursor-not-allowed"
-                    : isSelected
-                      ? "bg-secondary text-foreground font-semibold cursor-pointer"
-                      : "hover:bg-secondary/60 text-foreground cursor-pointer"
-                )}
-              >
-                <span className="truncate pr-2">{stop.name}</span>
-                {isOpposite && oppositeLabel ? (
-                  <span className="text-[10px] text-muted-foreground shrink-0">{oppositeLabel}</span>
-                ) : isSelected ? (
-                  <Check className="h-3.5 w-3.5 text-primary shrink-0" />
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-      </PopoverContent>
-    </Popover>
-  )
-}
 
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -324,14 +116,16 @@ export function SearchPage() {
     setSwapRotation((prev) => prev + 180)
   }
 
-  const sourceName = stops?.find((s) => s.id === source)?.name || "All Routes"
-  const destName = stops?.find((s) => s.id === destination)?.name || "All Destinations"
+  const sourceName = stops?.find((s) => s.id === source)?.name || "All origins"
+  const destName =
+    stops?.find((s) => s.id === destination)?.name || "All destinations"
 
-  // Base route/date/time filter before status split so we can report hidden past trips count
   const { matchingBookableTrips, hiddenPastCount } = useMemo(() => {
-    if (!trips) return { matchingBookableTrips: [] as Trip[], hiddenPastCount: 0 }
+    if (!Array.isArray(trips)) {
+      return { matchingBookableTrips: [] as Trip[], hiddenPastCount: 0 }
+    }
 
-    const matchesRouteAndTime: Trip[] = []
+    const matches: Trip[] = []
     let pastCount = 0
 
     for (const trip of trips) {
@@ -358,26 +152,34 @@ export function SearchPage() {
         if (timeWindow === "EVENING" && (depHour < 18 || depHour >= 24)) continue
       }
 
-      const isInactive = trip.status === "COMPLETED" || trip.status === "CANCELLED"
+      const isInactive =
+        trip.status === "COMPLETED" || trip.status === "CANCELLED"
       if (isInactive) {
         pastCount += 1
         if (!includePastTrips) continue
       }
 
-      matchesRouteAndTime.push(trip)
+      matches.push(trip)
     }
 
-    return { matchingBookableTrips: matchesRouteAndTime, hiddenPastCount: pastCount }
+    return { matchingBookableTrips: matches, hiddenPastCount: pastCount }
   }, [trips, dateStr, source, destination, timeWindow, includePastTrips])
 
   const sortedTrips = useMemo(() => {
     return [...matchingBookableTrips].sort((a, b) => {
       if (sortBy === "departure") {
-        return new Date(a.departureTime).getTime() - new Date(b.departureTime).getTime()
+        return (
+          new Date(a.departureTime).getTime() -
+          new Date(b.departureTime).getTime()
+        )
       }
       if (sortBy === "duration") {
-        const durA = new Date(a.arrivalTime).getTime() - new Date(a.departureTime).getTime()
-        const durB = new Date(b.arrivalTime).getTime() - new Date(b.departureTime).getTime()
+        const durA =
+          new Date(a.arrivalTime).getTime() -
+          new Date(a.departureTime).getTime()
+        const durB =
+          new Date(b.arrivalTime).getTime() -
+          new Date(b.departureTime).getTime()
         return durA - durB
       }
       const seatsA = a.seats?.filter((s) => s.status === "AVAILABLE").length ?? 0
@@ -387,7 +189,10 @@ export function SearchPage() {
   }, [matchingBookableTrips, sortBy])
 
   const formatTime = (dateString: string) =>
-    new Date(dateString).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    new Date(dateString).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    })
 
   const formatDateReadable = (dateString: string) =>
     new Date(dateString).toLocaleDateString([], {
@@ -403,11 +208,9 @@ export function SearchPage() {
     return `${hours}h ${minutes}m`
   }
 
-  const toggleTripExpand = (tripId: string) => {
-    setExpandedTripId((prev) => (prev === tripId ? null : tripId))
-  }
-
-  const hasRouteOrFilters = Boolean(source || destination || dateStr || timeWindow !== "ALL" || includePastTrips)
+  const hasRouteOrFilters = Boolean(
+    source || destination || dateStr || timeWindow !== "ALL" || includePastTrips
+  )
   const today = new Date()
 
   const resetAllFilters = () => {
@@ -417,23 +220,27 @@ export function SearchPage() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-6xl">
-      {/* Header + Inline Route & Date Switcher */}
-      <div className="mb-8 bg-card border border-border rounded-3xl p-5 sm:p-6 shadow-xs space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1 tabular-nums">
-              <span>Route Search</span>
-              <span>•</span>
-              <span>{selectedDate ? format(selectedDate, "EEE, MMM d") : "All Upcoming Dates"}</span>
-              <span>•</span>
-              <span className="text-foreground">
-                {sortedTrips.length} {sortedTrips.length === 1 ? "Coach" : "Coaches"} Found
+    <div className="container mx-auto max-w-6xl px-4 py-7 sm:px-6">
+      {/* Header & Inline Route Switcher */}
+      <div className="card-luxe mb-6 space-y-4 rounded-2xl p-4 sm:p-5">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+              <span>Route search</span>
+              <span>·</span>
+              <span>
+                {selectedDate
+                  ? format(selectedDate, "EEE, MMM d")
+                  : "All upcoming dates"}
+              </span>
+              <span>·</span>
+              <span className="font-semibold text-foreground">
+                {sortedTrips.length} coach{sortedTrips.length === 1 ? "" : "es"}
               </span>
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight flex flex-wrap items-center gap-2">
+            <h1 className="flex flex-wrap items-center gap-1.5 text-xl font-bold tracking-tight text-foreground sm:text-2xl">
               <span>{sourceName}</span>
-              <ChevronRight className="w-5 h-5 text-muted-foreground shrink-0" />
+              <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" />
               <span>{destName}</span>
             </h1>
           </div>
@@ -443,24 +250,26 @@ export function SearchPage() {
               variant="ghost"
               size="sm"
               onClick={resetAllFilters}
-              className="self-start sm:self-auto text-xs text-muted-foreground hover:text-foreground gap-1.5 rounded-xl"
+              className="self-start rounded-xl text-xs text-muted-foreground hover:text-foreground gap-1.5 sm:self-auto"
             >
-              <RotateCcw className="w-3.5 h-3.5" /> Reset All
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset all
             </Button>
           )}
         </div>
 
-        {/* Inline Route & Date Switcher */}
-        <div className="grid gap-2.5 md:grid-cols-[1fr_auto_1fr_1fr] items-center pt-4 border-t border-border/60">
-          <CompactStopPicker
+        <div className="grid items-center gap-2.5 border-t border-border pt-4 md:grid-cols-[1fr_auto_1fr_1fr]">
+          <StopPicker
+            variant="compact"
+            allowAll
             label="Origin"
-            allLabel="All Origins"
+            placeholder="All origins"
             value={source}
             stops={stops}
-            onSelect={(id) => updateParams({ source: id })}
-            icon={<MapPin className="w-4 h-4 text-primary" />}
+            onChange={(id) => updateParams({ source: id })}
+            icon={<MapPin className="h-4 w-4 text-primary-ink" />}
             oppositeStopId={destination}
-            oppositeLabel="Destination"
+            oppositeRoleLabel="Destination"
           />
 
           <div className="flex justify-center">
@@ -468,29 +277,31 @@ export function SearchPage() {
               type="button"
               onClick={handleSwapRoute}
               disabled={!source && !destination}
-              title="Swap origin & destination"
+              title="Swap origin and destination"
               aria-label="Swap origin and destination"
-              className="h-9 w-9 rounded-full border border-border bg-background hover:bg-secondary text-muted-foreground hover:text-foreground transition-[transform,background-color,border-color,color] duration-150 flex items-center justify-center cursor-pointer active:scale-[0.95] disabled:opacity-40 disabled:cursor-not-allowed"
+              className="btn-tactile flex h-9 w-9 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               <motion.span
                 animate={{ rotate: swapRotation }}
-                transition={PILL_SPRING}
+                transition={TAB_SPRING}
                 className="inline-flex items-center justify-center"
               >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <ArrowLeftRight className="h-3.5 w-3.5" />
               </motion.span>
             </button>
           </div>
 
-          <CompactStopPicker
+          <StopPicker
+            variant="compact"
+            allowAll
             label="Destination"
-            allLabel="All Destinations"
+            placeholder="All destinations"
             value={destination}
             stops={stops}
-            onSelect={(id) => updateParams({ destination: id })}
-            icon={<Compass className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+            onChange={(id) => updateParams({ destination: id })}
+            icon={<Compass className="h-4 w-4 text-success" />}
             oppositeStopId={source}
-            oppositeLabel="Origin"
+            oppositeRoleLabel="Origin"
           />
 
           <Popover open={dateOpen} onOpenChange={setDateOpen}>
@@ -498,37 +309,44 @@ export function SearchPage() {
               <button
                 type="button"
                 className={cn(
-                  "flex h-11 w-full items-center justify-between rounded-xl border border-input bg-background px-3 text-left transition-[border-color,box-shadow] duration-150 hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
-                  dateOpen && "ring-2 ring-ring border-foreground/30"
+                  "btn-tactile flex h-12 w-full items-center justify-between rounded-xl border border-input bg-card px-3 text-left hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
+                  dateOpen && "ring-2 ring-ring border-foreground/25"
                 )}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <CalendarIcon className="w-4 h-4 text-muted-foreground shrink-0" />
-                  <div className="flex flex-col min-w-0">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground leading-none">
-                      Journey Date
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <CalendarIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div className="flex min-w-0 flex-col">
+                    <span className="text-xs font-medium leading-none text-muted-foreground">
+                      Date
                     </span>
-                    <span className="text-xs font-semibold text-foreground truncate mt-0.5 tabular-nums">
-                      {selectedDate ? format(selectedDate, "EEE, MMM d") : "Any Upcoming Date"}
+                    <span className="mt-1 truncate font-mono text-xs font-semibold tabular-nums text-foreground">
+                      {selectedDate
+                        ? format(selectedDate, "EEE, MMM d")
+                        : "Any date"}
                     </span>
                   </div>
                 </div>
                 <ChevronDown
                   className={cn(
-                    "w-3.5 h-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
+                    "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150",
                     dateOpen && "rotate-180"
                   )}
                 />
               </button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-auto p-0 rounded-2xl shadow-2xl">
-              <div className="flex items-center gap-1.5 p-2.5 border-b border-border/60">
+            <PopoverContent
+              align="end"
+              className="w-auto rounded-xl border-border bg-popover p-0 shadow-xl"
+            >
+              <div className="flex items-center gap-1.5 border-b border-border p-2.5">
                 {[
                   { label: "Today", offset: 0 },
                   { label: "Tomorrow", offset: 1 },
                 ].map((preset) => {
                   const target = addDays(today, preset.offset)
-                  const active = selectedDate ? isSameDay(selectedDate, target) : false
+                  const active = selectedDate
+                    ? isSameDay(selectedDate, target)
+                    : false
                   return (
                     <button
                       key={preset.label}
@@ -538,10 +356,10 @@ export function SearchPage() {
                         setDateOpen(false)
                       }}
                       className={cn(
-                        "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer",
+                        "btn-tactile rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer",
                         active
                           ? "bg-primary text-primary-foreground"
-                          : "bg-secondary hover:bg-secondary/80 text-foreground"
+                          : "bg-secondary text-foreground hover:bg-secondary/80"
                       )}
                     >
                       {preset.label}
@@ -555,13 +373,13 @@ export function SearchPage() {
                     setDateOpen(false)
                   }}
                   className={cn(
-                    "ml-auto px-2.5 py-1 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer",
+                    "btn-tactile ml-auto rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer",
                     !selectedDate
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  Any Date
+                  Any date
                 </button>
               </div>
               <Calendar
@@ -571,7 +389,6 @@ export function SearchPage() {
                   updateParams({ date: d ? format(d, "yyyy-MM-dd") : null })
                   setDateOpen(false)
                 }}
-                initialFocus
               />
             </PopoverContent>
           </Popover>
@@ -579,91 +396,110 @@ export function SearchPage() {
       </div>
 
       <div className="grid gap-6 md:grid-cols-4">
-        {/* Filters & Sorting Sidebar */}
-        <div className="md:col-span-1 space-y-4">
-          <Card className="rounded-2xl border shadow-xs overflow-hidden">
-            <CardHeader className="p-4 pb-3 border-b bg-muted/20">
-              <CardTitle className="text-sm font-bold flex items-center gap-2">
-                <Filter className="w-4 h-4 text-primary" /> Filter &amp; Sort
+        {/* Sidebar Filters */}
+        <aside className="md:col-span-1">
+          <Card className="card-luxe overflow-hidden rounded-2xl md:sticky md:top-[76px]">
+            <CardHeader className="border-b border-border bg-secondary/40 p-4 pb-3">
+              <CardTitle className="flex items-center gap-2 text-sm font-bold">
+                <Filter className="h-4 w-4 text-primary-ink" />
+                Filter &amp; sort
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-4 space-y-5 text-sm">
-              {/* Sort By Selector with layoutId pill */}
+            <CardContent className="space-y-5 p-4 text-sm">
+              {/* Sort Pills */}
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <ArrowUpDown className="w-3.5 h-3.5 text-primary" /> Sort By
-                </label>
-                <div className="relative isolate grid grid-cols-1 gap-1.5">
-                  {SORT_OPTIONS.map((option) => {
-                    const isActive = sortBy === option.id
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        onClick={() => setSortBy(option.id)}
-                        className={cn(
-                          "relative w-full text-left px-3 py-2 rounded-xl text-xs font-semibold transition-colors duration-150 cursor-pointer",
-                          isActive
-                            ? "text-primary-foreground"
-                            : "bg-muted/40 hover:bg-muted text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        {isActive && (
-                          <motion.span
-                            layoutId="search-sort-pill"
-                            transition={PILL_SPRING}
-                            className="absolute inset-0 z-0 rounded-xl bg-primary shadow-xs"
-                          />
-                        )}
-                        <span className="relative z-10">{option.label}</span>
-                      </button>
-                    )
-                  })}
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <ArrowUpDown className="h-3.5 w-3.5 text-primary-ink" />
+                  Sort by
                 </div>
+                <LayoutGroup id="search-sort-group">
+                  <div
+                    role="tablist"
+                    aria-label="Sort trips"
+                    className="relative isolate grid grid-cols-1 gap-1"
+                  >
+                    {SORT_OPTIONS.map((option) => {
+                      const isActive = sortBy === option.id
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setSortBy(option.id)}
+                          className={cn(
+                            "btn-tactile relative w-full rounded-lg px-3 py-2 text-left text-xs font-semibold transition-colors duration-150 cursor-pointer",
+                            isActive
+                              ? "text-primary-foreground"
+                              : "bg-secondary/60 text-foreground hover:bg-secondary"
+                          )}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="search-sort-pill"
+                              transition={TAB_SPRING}
+                              className="absolute inset-0 z-0 rounded-lg bg-primary"
+                            />
+                          )}
+                          <span className="relative z-10">{option.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </LayoutGroup>
               </div>
 
-              {/* Time of Day Filter with layoutId pill */}
-              <div className="space-y-2 pt-3 border-t border-border/60">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-primary" /> Departure Window
-                </label>
-                <div className="relative isolate grid grid-cols-2 gap-1.5">
-                  {TIME_WINDOWS.map((win) => {
-                    const isActive = timeWindow === win.id
-                    const Icon = win.icon
-                    return (
-                      <button
-                        key={win.id}
-                        type="button"
-                        onClick={() => setTimeWindow(win.id)}
-                        className={cn(
-                          "relative flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors duration-150 tabular-nums cursor-pointer",
-                          isActive
-                            ? "text-primary-foreground font-bold"
-                            : "bg-muted/40 hover:bg-muted text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        {isActive && (
-                          <motion.span
-                            layoutId="search-time-pill"
-                            transition={PILL_SPRING}
-                            className="absolute inset-0 z-0 rounded-xl bg-primary shadow-xs"
-                          />
-                        )}
-                        <span className="relative z-10 flex items-center gap-1">
-                          {Icon && <Icon className="w-3 h-3" />}
-                          {win.label}
-                        </span>
-                      </button>
-                    )
-                  })}
+              {/* Departure Window Pills */}
+              <div className="space-y-2 border-t border-border pt-4">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <Clock className="h-3.5 w-3.5 text-primary-ink" />
+                  Departure window
                 </div>
+                <LayoutGroup id="search-time-group">
+                  <div
+                    role="tablist"
+                    aria-label="Departure time window"
+                    className="relative isolate grid grid-cols-2 gap-1.5"
+                  >
+                    {TIME_WINDOWS.map((win) => {
+                      const isActive = timeWindow === win.id
+                      const Icon = win.icon
+                      return (
+                        <button
+                          key={win.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setTimeWindow(win.id)}
+                          className={cn(
+                            "btn-tactile relative flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 cursor-pointer",
+                            isActive
+                              ? "text-primary-foreground"
+                              : "bg-secondary/60 text-foreground hover:bg-secondary"
+                          )}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="search-time-pill"
+                              transition={TAB_SPRING}
+                              className="absolute inset-0 z-0 rounded-lg bg-primary"
+                            />
+                          )}
+                          <span className="relative z-10 flex items-center gap-1">
+                            {Icon && <Icon className="h-3.5 w-3.5" />}
+                            {win.label}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </LayoutGroup>
               </div>
 
-              {/* Status Filtering Toggle */}
-              <div className="space-y-2 pt-3 border-t border-border/60">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  Trip Status
+              {/* Past trips switch */}
+              <div className="space-y-2 border-t border-border pt-4">
+                <div className="text-xs font-semibold text-muted-foreground">
+                  Trip status
                 </div>
                 <button
                   type="button"
@@ -671,48 +507,53 @@ export function SearchPage() {
                   aria-checked={includePastTrips}
                   onClick={() => setIncludePastTrips((prev) => !prev)}
                   className={cn(
-                    "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition-colors duration-150 cursor-pointer",
+                    "btn-tactile flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer",
                     includePastTrips
-                      ? "bg-primary/10 border-primary/30 text-foreground"
-                      : "bg-muted/30 border-border text-muted-foreground hover:text-foreground"
+                      ? "border-primary/40 bg-primary/10 text-foreground"
+                      : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  <span className="truncate">Include completed / cancelled</span>
-                  <span className="font-mono text-[11px] font-bold tabular-nums shrink-0">
-                    {includePastTrips ? "ON" : hiddenPastCount > 0 ? `+${hiddenPastCount}` : "OFF"}
+                  <span className="truncate">Include past / cancelled</span>
+                  <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-foreground">
+                    {includePastTrips
+                      ? "On"
+                      : hiddenPastCount > 0
+                        ? `+${hiddenPastCount}`
+                        : "Off"}
                   </span>
                 </button>
               </div>
 
-              {/* Perks summary */}
-              <div className="space-y-1.5 pt-3 border-t border-border/60 text-xs text-muted-foreground">
-                <div className="flex items-center gap-1.5">
-                  <Radio className="w-3.5 h-3.5 text-emerald-500" /> Live GPS radar on all trips
+              <div className="space-y-1.5 border-t border-border pt-4 text-xs text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <Radio className="h-3.5 w-3.5 text-success shrink-0" />
+                  Live GPS on every coach
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Armchair className="w-3.5 h-3.5 text-primary" /> Tiered seat selection
+                <div className="flex items-center gap-2">
+                  <Armchair className="h-3.5 w-3.5 text-primary-ink shrink-0" />
+                  Reserved seat selection
                 </div>
               </div>
             </CardContent>
           </Card>
-        </div>
+        </aside>
 
         {/* Results Stream */}
-        <div className="md:col-span-3 space-y-4">
+        <section className="space-y-4 md:col-span-3">
           {isLoading ? (
             Array.from({ length: 3 }).map((_, i) => (
-              <Card key={i} className="rounded-3xl">
-                <CardContent className="p-6">
+              <Card key={i} className="rounded-2xl">
+                <CardContent className="p-5">
                   <Skeleton className="h-28 w-full rounded-xl" />
                 </CardContent>
               </Card>
             ))
           ) : isError ? (
-            <div className="text-center py-12 bg-card border rounded-3xl p-8">
-              <AlertCircle className="w-10 h-10 text-destructive mx-auto mb-3" />
-              <div className="font-bold text-lg">Unable to load schedules</div>
-              <p className="text-muted-foreground text-sm mt-1">
-                Please ensure the backend API is running.
+            <div className="card-luxe rounded-2xl p-10 text-center">
+              <AlertCircle className="mx-auto mb-3 h-10 w-10 text-destructive-ink" />
+              <div className="text-lg font-bold">Unable to load schedules</div>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Check that the API server is running and try again.
               </p>
             </div>
           ) : sortedTrips.length > 0 ? (
@@ -720,152 +561,193 @@ export function SearchPage() {
               const routeStops = getOrderedStops(trip)
               const totalSeats = trip.bus?.capacity || 40
               const availableSeats =
-                trip.seats?.filter((s) => s.status === "AVAILABLE").length ?? totalSeats
+                trip.seats?.filter((s) => s.status === "AVAILABLE").length ??
+                totalSeats
               const isExpanded = expandedTripId === trip.id
-              const seatPercent = Math.round((availableSeats / totalSeats) * 100)
+              const seatRatio = Math.min(
+                1,
+                Math.max(0.08, availableSeats / totalSeats)
+              )
               const { minPrice, maxPrice } = getTripFareRange(trip)
               const intermediateCount = Math.max(0, routeStops.length - 2)
               const stopLabel =
                 intermediateCount === 0
-                  ? "Non-Stop Express"
-                  : `${intermediateCount} Intermediate Stop${intermediateCount === 1 ? "" : "s"}`
+                  ? "Non-stop"
+                  : `${intermediateCount} stop${intermediateCount === 1 ? "" : "s"}`
               const isInactiveTrip =
                 trip.status === "COMPLETED" || trip.status === "CANCELLED"
+              const stopDrawerId = `trip-stops-${trip.id}`
 
               return (
                 <motion.div
                   key={trip.id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
+                  initial={{ opacity: 0, transform: "translateY(8px)" }}
+                  animate={{ opacity: 1, transform: "translateY(0px)" }}
                   transition={{
-                    duration: 0.22,
-                    delay: Math.min(idx, 8) * 0.035,
+                    duration: 0.2,
+                    delay: Math.min(idx, 6) * 0.03,
                     ease: EASE_OUT,
                   }}
                 >
-                  <Card className="group card-luxe card-luxe-hover rounded-3xl overflow-hidden">
-                    <CardContent className="p-6">
-                      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6">
-                        {/* Bus Info & Times */}
-                        <div className="space-y-4 flex-1 w-full">
-                          <div className="flex flex-wrap items-center gap-2.5">
+                  <Card className="card-luxe card-luxe-hover overflow-hidden rounded-2xl">
+                    <CardContent className="p-5 sm:p-6">
+                      <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
+                        {/* Route & Schedule */}
+                        <div className="w-full flex-1 space-y-3.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Badge
                               variant="outline"
-                              className="font-extrabold text-xs bg-primary/10 text-primary border-primary/25 px-2.5 py-0.5"
+                              className="border-primary/25 bg-primary/10 font-mono text-xs font-semibold text-primary-ink"
                             >
                               {trip.bus?.number || "Coach"}
                             </Badge>
-                            <span className="text-base font-black text-foreground">
+                            <span className="text-base font-bold text-foreground">
                               {trip.route?.name}
                             </span>
-                            <span className="text-xs text-muted-foreground font-medium hidden sm:inline tabular-nums">
-                              • {trip.bus?.capacity ? `${trip.bus.capacity}-Seat Executive Coach` : "Executive Coach"}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <Badge
-                                variant="outline"
-                                className={cn(
-                                  "text-[10px] font-bold px-2 py-0.5 tabular-nums",
-                                  availableSeats > 10
-                                    ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25"
-                                    : availableSeats > 0
-                                      ? "text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/25"
-                                      : "text-destructive bg-destructive/10 border-destructive/25"
-                                )}
-                              >
-                                {availableSeats > 0 ? `${availableSeats} seats left` : "Sold Out"}
-                              </Badge>
-                              {availableSeats > 0 && (
-                                <div
-                                  className="w-12 h-1.5 bg-secondary rounded-full overflow-hidden hidden sm:inline-block border border-border/60"
-                                  title={`${seatPercent}% seats available`}
-                                >
-                                  <div
-                                    className={cn(
-                                      "h-full transition-[width] duration-300",
-                                      availableSeats > 10 ? "bg-emerald-500" : "bg-amber-500"
-                                    )}
-                                    style={{ width: `${Math.min(100, Math.max(8, seatPercent))}%` }}
-                                  />
-                                </div>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "text-xs font-semibold tabular-nums",
+                                availableSeats > 10
+                                  ? "border-emerald-500/30 bg-emerald-500/10 text-success"
+                                  : availableSeats > 0
+                                    ? "border-amber-500/30 bg-amber-500/10 text-warning"
+                                    : "border-destructive/30 bg-destructive/10 text-destructive-ink"
                               )}
-                            </div>
+                            >
+                              {availableSeats > 0
+                                ? `${availableSeats} seats left`
+                                : "Sold out"}
+                            </Badge>
+                            {availableSeats > 0 && (
+                              <div
+                                className="hidden h-1.5 w-14 overflow-hidden rounded-full border border-border bg-secondary sm:block"
+                                title={`${Math.round(seatRatio * 100)}% available`}
+                              >
+                                <div
+                                  className={cn(
+                                    "h-full w-full origin-left rounded-full transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
+                                    availableSeats > 10
+                                      ? "bg-emerald-500"
+                                      : "bg-amber-500"
+                                  )}
+                                  style={{ transform: `scaleX(${seatRatio})` }}
+                                />
+                              </div>
+                            )}
                             <Badge
                               variant={isInactiveTrip ? "destructive" : "secondary"}
-                              className="text-[10px] uppercase font-bold tracking-wider"
+                              className="text-xs font-medium"
                             >
                               {trip.status.replace("_", " ")}
                             </Badge>
                           </div>
 
-                          {/* Origin to Destination line */}
                           {routeStops.length >= 2 && (
-                            <div className="text-xs text-muted-foreground font-medium flex flex-wrap items-center gap-2">
-                              <span className="text-foreground font-bold">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                              <span className="font-semibold text-foreground">
                                 {routeStops[0]?.stop?.name}
                               </span>
-                              <span className="text-primary font-bold">→</span>
-                              <span className="text-foreground font-bold">
+                              <span className="text-primary-ink">→</span>
+                              <span className="font-semibold text-foreground">
                                 {routeStops[routeStops.length - 1]?.stop?.name}
                               </span>
-                              <span className="text-muted-foreground font-mono tabular-nums">
+                              <span className="font-mono tabular-nums">
                                 ({routeStops.length} stops)
                               </span>
                             </div>
                           )}
 
-                          {/* Time Grid with Visual Timeline Connector */}
-                          <div className="grid grid-cols-3 gap-2 sm:gap-6 items-center pt-1 bg-secondary/30 p-3.5 rounded-2xl border border-border/50">
-                            <div>
-                              <div className="text-xs text-muted-foreground font-semibold uppercase tracking-wider">
-                                Departure
+                          {/* Responsive Timeline: stacked compact on < sm, 3-col on sm+ */}
+                          <div className="rounded-xl border border-border bg-secondary/40 p-3.5">
+                            <div className="flex flex-col gap-3 sm:hidden">
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <span className="block text-xs text-muted-foreground">
+                                    Departure
+                                  </span>
+                                  <span className="font-mono text-lg font-bold tabular-nums text-foreground">
+                                    {formatTime(trip.departureTime)}
+                                  </span>
+                                  <span className="block text-xs text-muted-foreground tabular-nums">
+                                    {formatDateReadable(trip.departureTime)}
+                                  </span>
+                                </div>
+                                <div className="text-right">
+                                  <span className="block text-xs text-muted-foreground">
+                                    Arrival
+                                  </span>
+                                  <span className="font-mono text-lg font-bold tabular-nums text-foreground">
+                                    {formatTime(trip.arrivalTime)}
+                                  </span>
+                                  <span className="block text-xs text-muted-foreground tabular-nums">
+                                    {formatDateReadable(trip.arrivalTime)}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="text-xl sm:text-2xl font-black text-foreground mt-0.5 tabular-nums">
-                                {formatTime(trip.departureTime)}
-                              </div>
-                              <div className="text-xs text-muted-foreground mt-0.5 font-medium tabular-nums">
-                                {formatDateReadable(trip.departureTime)}
+                              <div className="flex items-center gap-2 border-t border-border pt-2.5 text-xs text-muted-foreground">
+                                <span className="font-mono font-semibold text-primary-ink tabular-nums">
+                                  {getDuration(trip.departureTime, trip.arrivalTime)}
+                                </span>
+                                <span>·</span>
+                                <span className="tabular-nums">{stopLabel}</span>
                               </div>
                             </div>
 
-                            <div className="flex flex-col items-center text-center">
-                              <span className="text-[11px] font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-full mb-1 tabular-nums">
-                                {getDuration(trip.departureTime, trip.arrivalTime)}
-                              </span>
-                              <div className="w-full flex items-center gap-1 my-0.5">
-                                <div className="h-2 w-2 rounded-full bg-primary ring-2 ring-primary/20 shrink-0" />
-                                <div className="h-0.5 w-full bg-border border-t border-dashed border-muted-foreground/40" />
-                                <div className="h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-emerald-500/20 shrink-0" />
+                            <div className="hidden items-center gap-5 sm:grid sm:grid-cols-3">
+                              <div>
+                                <div className="text-xs font-medium text-muted-foreground">
+                                  Departure
+                                </div>
+                                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-foreground">
+                                  {formatTime(trip.departureTime)}
+                                </div>
+                                <div className="text-xs text-muted-foreground tabular-nums">
+                                  {formatDateReadable(trip.departureTime)}
+                                </div>
                               </div>
-                              <span className="text-[10px] text-muted-foreground font-medium tabular-nums">
-                                {stopLabel}
-                              </span>
-                            </div>
 
-                            <div className="text-right">
-                              <div className="text-xs text-muted-foreground font-semibold uppercase tracking-wider">
-                                Arrival
+                              <div className="flex flex-col items-center text-center">
+                                <span className="mb-1 rounded-full bg-primary/10 px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-primary-ink">
+                                  {getDuration(trip.departureTime, trip.arrivalTime)}
+                                </span>
+                                <div className="my-0.5 flex w-full items-center gap-1">
+                                  <div className="h-2 w-2 shrink-0 rounded-full bg-primary" />
+                                  <div className="h-0 w-full border-t border-dashed border-muted-foreground/50" />
+                                  <div className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                                </div>
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                  {stopLabel}
+                                </span>
                               </div>
-                              <div className="text-xl sm:text-2xl font-black text-foreground mt-0.5 tabular-nums">
-                                {formatTime(trip.arrivalTime)}
-                              </div>
-                              <div className="text-xs text-muted-foreground mt-0.5 font-medium tabular-nums">
-                                {formatDateReadable(trip.arrivalTime)}
+
+                              <div className="text-right">
+                                <div className="text-xs font-medium text-muted-foreground">
+                                  Arrival
+                                </div>
+                                <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-foreground">
+                                  {formatTime(trip.arrivalTime)}
+                                </div>
+                                <div className="text-xs text-muted-foreground tabular-nums">
+                                  {formatDateReadable(trip.arrivalTime)}
+                                </div>
                               </div>
                             </div>
                           </div>
 
-                          {/* Amenities & Stops Toggle */}
-                          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="px-2 py-0.5 rounded-md bg-secondary/80 text-muted-foreground text-[10px] font-semibold flex items-center gap-1">
-                                <Sparkles className="w-3 h-3 text-primary" /> Onboard Wi-Fi
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                              <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5">
+                                <Sparkles className="h-3 w-3 text-primary-ink" />
+                                Wi-Fi
                               </span>
-                              <span className="px-2 py-0.5 rounded-md bg-secondary/80 text-muted-foreground text-[10px] font-semibold flex items-center gap-1">
-                                <Armchair className="w-3 h-3 text-primary" /> Reclining Seats
+                              <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5">
+                                <Armchair className="h-3 w-3 text-primary-ink" />
+                                Reclining
                               </span>
-                              <span className="px-2 py-0.5 rounded-md bg-secondary/80 text-muted-foreground text-[10px] font-semibold flex items-center gap-1">
-                                <MapPin className="w-3 h-3 text-emerald-500" /> Live GPS
+                              <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5">
+                                <MapPin className="h-3 w-3 text-success" />
+                                Live GPS
                               </span>
                             </div>
 
@@ -873,12 +755,17 @@ export function SearchPage() {
                               <button
                                 type="button"
                                 aria-expanded={isExpanded}
-                                onClick={() => toggleTripExpand(trip.id)}
-                                className="text-xs font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer tabular-nums"
+                                aria-controls={stopDrawerId}
+                                onClick={() =>
+                                  setExpandedTripId((prev) =>
+                                    prev === trip.id ? null : trip.id
+                                  )
+                                }
+                                className="btn-tactile flex items-center gap-1 text-xs font-semibold text-primary-ink hover:underline cursor-pointer tabular-nums"
                               >
                                 <ChevronDown
                                   className={cn(
-                                    "w-3.5 h-3.5 transition-transform duration-200",
+                                    "h-3.5 w-3.5 transition-transform duration-150",
                                     isExpanded && "rotate-180"
                                   )}
                                 />
@@ -890,76 +777,81 @@ export function SearchPage() {
                           </div>
                         </div>
 
-                        {/* Price & Action Box */}
-                        <div className="flex sm:flex-col justify-between sm:items-end w-full lg:w-48 pt-4 lg:pt-0 border-t lg:border-t-0 lg:border-l lg:pl-6 border-border/60 gap-4 shrink-0">
-                          <div className="lg:text-right">
-                            <div className="text-[11px] font-semibold text-muted-foreground">
-                              {minPrice === maxPrice ? "Seat Fare" : "Fares From"}
-                            </div>
-                            <div className="text-3xl font-black text-primary leading-tight tabular-nums">
+                        {/* Price & Actions (cleanly stacked below on < sm) */}
+                        <div className="flex w-full shrink-0 flex-col gap-3 border-t border-border pt-4 lg:w-44 lg:items-end lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
+                          <div className="flex items-baseline justify-between gap-2 lg:block lg:text-right">
+                            <span className="text-xs font-medium text-muted-foreground">
+                              {minPrice === maxPrice ? "Seat fare" : "Fares from"}
+                            </span>
+                            <div className="font-mono text-2xl font-extrabold tabular-nums text-primary-ink">
                               ₹{minPrice}
                             </div>
-                            <div className="text-[10px] text-muted-foreground tabular-nums">
+                            <div className="hidden text-xs text-muted-foreground tabular-nums lg:block">
                               {minPrice === maxPrice
-                                ? "Taxes & fees included"
-                                : `₹${minPrice} – ₹${maxPrice} · Taxes included`}
+                                ? "Before GST"
+                                : `₹${minPrice}–₹${maxPrice}`}
                             </div>
                           </div>
-                          <div className="flex flex-row lg:flex-col gap-2 w-full sm:w-auto">
+
+                          <div className="grid grid-cols-2 gap-2 lg:flex lg:w-full lg:flex-col">
                             <Button
                               variant="outline"
                               size="sm"
                               onClick={() => navigate(`/track?tripId=${trip.id}`)}
-                              className="rounded-xl text-xs font-bold h-10 w-full gap-1.5"
+                              className="h-10 w-full rounded-xl text-xs font-semibold gap-1.5"
                             >
-                              <Radio className="w-3.5 h-3.5 text-emerald-500" />
-                              Live Radar
+                              <Radio className="h-3.5 w-3.5 text-success" />
+                              Live radar
                             </Button>
                             <Button
                               size="sm"
                               onClick={() => navigate(`/booking/${trip.id}`)}
                               disabled={availableSeats === 0 || isInactiveTrip}
-                              className="rounded-xl font-bold text-xs gap-1.5 h-10 w-full"
+                              className="h-10 w-full rounded-xl text-xs font-semibold gap-1.5"
                             >
-                              <Armchair className="w-3.5 h-3.5" />
+                              <Armchair className="h-3.5 w-3.5" />
                               {isInactiveTrip
                                 ? trip.status === "CANCELLED"
                                   ? "Cancelled"
                                   : "Completed"
                                 : availableSeats === 0
-                                  ? "Sold Out"
-                                  : "Select Seat"}
+                                  ? "Sold out"
+                                  : "Select seat"}
                             </Button>
                           </div>
                         </div>
                       </div>
 
-                      {/* Collapsible Stops Timeline Drawer */}
-                      <AnimatePresence initial={false}>
-                        {isExpanded && (
-                          <motion.div
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: "auto", opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            transition={{ duration: 0.2, ease: EASE_OUT }}
-                            className="overflow-hidden"
-                          >
-                            <div className="mt-4 pt-4 border-t border-dashed border-border space-y-3 bg-muted/20 p-4 rounded-2xl">
-                              <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                                <MapPin className="w-3.5 h-3.5 text-primary" /> Route Stops &amp; Distance
+                      {/* Collapsible Stops Drawer (GPU grid-rows) */}
+                      {intermediateCount > 0 && (
+                        <div
+                          id={stopDrawerId}
+                          aria-hidden={!isExpanded}
+                          className={cn(
+                            "grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
+                            isExpanded
+                              ? "grid-rows-[1fr] opacity-100"
+                              : "grid-rows-[0fr] opacity-0"
+                          )}
+                        >
+                          <div className="overflow-hidden">
+                            <div className="mt-4 space-y-2.5 rounded-xl border border-border bg-secondary/40 p-4">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                                <MapPin className="h-3.5 w-3.5 text-primary-ink" />
+                                Route stops
                               </div>
-                              <div className="space-y-2 relative pl-3 before:absolute before:left-4 before:top-2 before:bottom-2 before:w-0.5 before:bg-border">
+                              <div className="relative space-y-2 pl-3 before:absolute before:bottom-2 before:left-[15px] before:top-2 before:w-px before:bg-border">
                                 {routeStops.map((s, stopIdx) => {
                                   const isFirst = stopIdx === 0
                                   const isLast = stopIdx === routeStops.length - 1
                                   return (
                                     <div
                                       key={s.stopId || stopIdx}
-                                      className="flex items-center gap-3 relative text-xs"
+                                      className="relative flex items-center gap-2.5 text-xs"
                                     >
                                       <div
                                         className={cn(
-                                          "w-2.5 h-2.5 rounded-full z-10 shrink-0",
+                                          "z-10 h-2 w-2 shrink-0 rounded-full",
                                           isFirst
                                             ? "bg-emerald-500"
                                             : isLast
@@ -969,27 +861,25 @@ export function SearchPage() {
                                       />
                                       <span
                                         className={cn(
-                                          "font-semibold",
+                                          "font-medium",
                                           isFirst || isLast
-                                            ? "text-foreground"
+                                            ? "font-semibold text-foreground"
                                             : "text-muted-foreground"
                                         )}
                                       >
                                         {s.stop?.name}
                                       </span>
                                       {s.distanceFromStart !== undefined && (
-                                        <span className="text-[10px] text-muted-foreground font-mono tabular-nums">
+                                        <span className="font-mono text-xs tabular-nums text-muted-foreground">
                                           {s.distanceFromStart} km
                                         </span>
                                       )}
-                                      {isFirst && (
-                                        <Badge variant="outline" className="text-[9px] py-0 px-1">
-                                          Origin
-                                        </Badge>
-                                      )}
-                                      {isLast && (
-                                        <Badge variant="outline" className="text-[9px] py-0 px-1">
-                                          Destination
+                                      {(isFirst || isLast) && (
+                                        <Badge
+                                          variant="outline"
+                                          className="px-1.5 py-0 text-xs font-normal"
+                                        >
+                                          {isFirst ? "Origin" : "Destination"}
                                         </Badge>
                                       )}
                                     </div>
@@ -997,44 +887,59 @@ export function SearchPage() {
                                 })}
                               </div>
                             </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
+                          </div>
+                        </div>
+                      )}
                     </CardContent>
                   </Card>
                 </motion.div>
               )
             })
           ) : (
-            <div className="text-center py-16 bg-card border border-border rounded-3xl p-8 space-y-4">
-              <Bus className="w-12 h-12 text-muted-foreground/50 mx-auto" />
+            <div className="card-luxe space-y-4 rounded-2xl p-10 text-center sm:p-14">
+              <Bus className="mx-auto h-11 w-11 text-muted-foreground/60" />
               <div>
-                <h3 className="text-lg font-bold">No coaches found for this filter</h3>
-                <p className="text-sm text-muted-foreground mt-1 max-w-md mx-auto">
+                <h3 className="text-lg font-bold text-foreground">
+                  No coaches match this search
+                </h3>
+                <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
                   {dateStr
-                    ? `No bookable departures match your selected route, time, or date (${dateStr}).`
+                    ? `No bookable departures found on ${dateStr} for this route and time window.`
                     : "No bookable coaches match the selected route or departure window."}
                 </p>
               </div>
-              <div className="flex flex-wrap justify-center gap-3 pt-2">
+              <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                {dateStr && (
+                  <Button
+                    onClick={() => updateParams({ date: null })}
+                    className="rounded-xl font-semibold"
+                  >
+                    Search any date
+                  </Button>
+                )}
                 {hiddenPastCount > 0 && !includePastTrips && (
                   <Button
                     variant="outline"
                     onClick={() => setIncludePastTrips(true)}
                     className="rounded-xl font-semibold tabular-nums"
                   >
-                    Show {hiddenPastCount} Past Trip{hiddenPastCount === 1 ? "" : "s"}
+                    Show {hiddenPastCount} past trip
+                    {hiddenPastCount === 1 ? "" : "s"}
                   </Button>
                 )}
                 {hasRouteOrFilters && (
-                  <Button variant="outline" onClick={resetAllFilters} className="rounded-xl font-semibold">
-                    Show All Routes
+                  <Button
+                    variant="outline"
+                    onClick={resetAllFilters}
+                    className="rounded-xl font-semibold"
+                  >
+                    Show all routes
                   </Button>
                 )}
               </div>
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   )
