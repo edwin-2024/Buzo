@@ -5,7 +5,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
@@ -15,12 +16,17 @@
 
   --color-primary: hsl(var(--primary));
   --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-ink: hsl(var(--primary-ink));
 
   --color-secondary: hsl(var(--secondary));
   --color-secondary-foreground: hsl(var(--secondary-foreground));
 
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-destructive-ink: hsl(var(--destructive-ink));
+
+  --color-success: hsl(var(--success));
+  --color-warning: hsl(var(--warning));
 
   --color-muted: hsl(var(--muted));
   --color-muted-foreground: hsl(var(--muted-foreground));
@@ -37,51 +43,35 @@
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
-
-  --animate-accordion-down: accordion-down 0.2s ease-out;
-  --animate-accordion-up: accordion-up 0.2s ease-out;
-
-  @keyframes accordion-down {
-    from {
-      height: 0;
-    }
-    to {
-      height: var(--radix-accordion-content-height);
-    }
-  }
-  @keyframes accordion-up {
-    from {
-      height: var(--radix-accordion-content-height);
-    }
-    to {
-      height: 0;
-    }
-  }
 }
 
 @layer base {
   :root {
     color-scheme: light;
-    /* Swiss Transit: Warm Alabaster + Cobalt Precision */
-    --background: 40 20% 97.5%;
-    --foreground: 222 25% 10%;
+    /* Swiss Rail Precision: Mineral Alabaster + Signal Cobalt (WCAG AA >= 4.5:1 verified) */
+    --background: 220 20% 97.5%;
+    --foreground: 222 47% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 222 25% 10%;
+    --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 25% 10%;
-    --primary: 221 83% 53%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 221 83% 47%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 14% 94%;
-    --secondary-foreground: 222 20% 16%;
-    --muted: 220 14% 94%;
-    --muted-foreground: 220 10% 44%;
-    --accent: 221 83% 96%;
-    --accent-foreground: 221 83% 40%;
-    --destructive: 0 72% 51%;
+    --primary-ink: 221 83% 42%;
+    --secondary: 220 15% 93.5%;
+    --secondary-foreground: 222 30% 16%;
+    --muted: 220 15% 94%;
+    --muted-foreground: 220 13% 38%;
+    --accent: 221 83% 95.5%;
+    --accent-foreground: 221 83% 38%;
+    --destructive: 0 72% 45%;
     --destructive-foreground: 0 0% 100%;
-    --border: 220 14% 89%;
-    --input: 220 14% 88%;
-    --ring: 221 83% 53%;
+    --destructive-ink: 0 72% 40%;
+    --success: 158 78% 28%;
+    --warning: 32 95% 32%;
+    --border: 220 15% 88%;
+    --input: 220 15% 86%;
+    --ring: 221 83% 47%;
     --radius: 0.75rem;
 
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -91,42 +81,104 @@
 
   .dark {
     color-scheme: dark;
-    /* Obsidian Slate + Luminous Cobalt */
+    /* Carbon Rail: Obsidian Slate + Luminous Cobalt */
     --background: 224 28% 6%;
-    --foreground: 210 25% 97%;
-    --card: 224 24% 9%;
-    --card-foreground: 210 25% 97%;
-    --popover: 224 24% 10%;
-    --popover-foreground: 210 25% 97%;
-    --primary: 217 91% 58%;
+    --foreground: 210 25% 96%;
+    --card: 224 24% 9.5%;
+    --card-foreground: 210 25% 96%;
+    --popover: 224 24% 11%;
+    --popover-foreground: 210 25% 96%;
+    --primary: 221 83% 53%;
     --primary-foreground: 0 0% 100%;
+    --primary-ink: 213 94% 68%;
     --secondary: 224 20% 14%;
-    --secondary-foreground: 210 25% 97%;
+    --secondary-foreground: 210 25% 96%;
     --muted: 224 20% 13%;
-    --muted-foreground: 220 15% 65%;
-    --accent: 217 45% 16%;
-    --accent-foreground: 217 91% 75%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 210 25% 97%;
-    --border: 224 18% 16%;
-    --input: 224 18% 16%;
-    --ring: 217 91% 60%;
+    --muted-foreground: 220 16% 68%;
+    --accent: 217 45% 17%;
+    --accent-foreground: 213 94% 76%;
+    --destructive: 0 72% 48%;
+    --destructive-foreground: 0 0% 100%;
+    --destructive-ink: 0 84% 72%;
+    --success: 152 69% 56%;
+    --warning: 38 92% 60%;
+    --border: 224 18% 17%;
+    --input: 224 18% 18%;
+    --ring: 217 91% 62%;
   }
-}
 
-@layer base {
   * {
     @apply border-border;
   }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
   body {
     @apply bg-background text-foreground;
     font-family: var(--font-sans);
   }
+
+  h1, h2 {
+    text-wrap: balance;
+  }
 }
 
+@layer components {
+  .card-luxe {
+    background: hsl(var(--card));
+    border: 1px solid hsl(var(--border));
+    box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04);
+  }
 
-input[type="date"]::-webkit-calendar-picker-indicator:hover {
-  opacity: 1;
+  .dark .card-luxe {
+    box-shadow: 0 4px 20px -4px rgb(0 0 0 / 0.45), inset 0 1px 0 0 rgb(255 255 255 / 0.04);
+  }
+
+  .card-luxe-hover {
+    transition: transform 180ms var(--ease-out), border-color 180ms ease, box-shadow 180ms ease;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .card-luxe-hover:hover {
+      transform: translateY(-2px);
+      border-color: hsl(var(--foreground) / 0.16);
+      box-shadow: 0 12px 24px -8px rgb(15 23 42 / 0.08);
+    }
+    .dark .card-luxe-hover:hover {
+      border-color: hsl(var(--foreground) / 0.22);
+      box-shadow: 0 14px 28px -8px rgb(0 0 0 / 0.55);
+    }
+  }
+
+  .btn-tactile {
+    transition: transform 130ms var(--ease-out), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .btn-tactile:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+@layer utilities {
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+  .scrollbar-thin {
+    scrollbar-width: thin;
+  }
+  .safe-pb {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+  .safe-pt {
+    padding-top: env(safe-area-inset-top);
+  }
 }
 
 /* Custom Scrollbar */
@@ -138,106 +190,127 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  @apply bg-muted-foreground/30 rounded-full;
+  @apply bg-muted-foreground/25 rounded-full;
 }
 ::-webkit-scrollbar-thumb:hover {
-  @apply bg-muted-foreground/50;
+  @apply bg-muted-foreground/45;
 }
 
-
-input[type="date"]::-webkit-calendar-picker-indicator {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
+/* GPU-composited Leaflet tiles & markers + Theme-aware Popups & Controls */
+.leaflet-pane,
+.leaflet-tile,
+.leaflet-marker-icon {
+  backface-visibility: hidden;
 }
 
-/* Quiet Luxury Surfaces */
-.card-luxe {
-  background: hsl(var(--card));
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: hsl(var(--muted));
+}
+
+.leaflet-popup-content-wrapper {
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
   border: 1px solid hsl(var(--border));
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.03);
+  border-radius: 0.75rem;
+  box-shadow: 0 10px 28px -6px rgb(0 0 0 / 0.22);
 }
 
-.dark .card-luxe {
-  background: hsl(var(--card));
-  border: 1px solid hsl(var(--border));
-  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.4), inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+.leaflet-popup-tip {
+  background: hsl(var(--popover));
+  border-right: 1px solid hsl(var(--border));
+  border-bottom: 1px solid hsl(var(--border));
 }
 
-.card-luxe-hover {
-  transition: transform 200ms var(--ease-out), border-color 200ms ease, box-shadow 200ms ease;
+.leaflet-popup-close-button {
+  color: hsl(var(--muted-foreground)) !important;
 }
-@media (hover: hover) and (pointer: fine) {
-  .card-luxe-hover:hover {
-    transform: translateY(-2px);
-    border-color: hsl(var(--foreground) / 0.16);
-    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.06), 0 8px 10px -6px rgba(0, 0, 0, 0.04);
+
+.leaflet-control-zoom {
+  border: 1px solid hsl(var(--border)) !important;
+  border-radius: 0.625rem !important;
+  overflow: hidden;
+  box-shadow: 0 4px 12px -2px rgb(0 0 0 / 0.14) !important;
+}
+
+.leaflet-control-zoom a {
+  background: hsl(var(--card)) !important;
+  color: hsl(var(--foreground)) !important;
+  border-bottom-color: hsl(var(--border)) !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background: hsl(var(--secondary)) !important;
+}
+
+.leaflet-control-attribution {
+  background: hsl(var(--card) / 0.85) !important;
+  color: hsl(var(--muted-foreground)) !important;
+  font-size: 10px !important;
+}
+
+.leaflet-control-attribution a {
+  color: hsl(var(--primary-ink)) !important;
+}
+
+/* Live vehicle pulse ring (hoisted out of inline Leaflet HTML) */
+@keyframes buzo-pulse-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.65;
   }
-  .dark .card-luxe-hover:hover {
-    border-color: hsl(var(--foreground) / 0.22);
-    box-shadow: 0 14px 30px -8px rgba(0, 0, 0, 0.55);
+  70% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
   }
 }
 
-.btn-tactile {
-  transition: transform 150ms var(--ease-out), box-shadow 150ms ease, background-color 150ms ease;
+.buzo-pulse-ring {
+  animation: buzo-pulse-ring 2.2s var(--ease-out) infinite;
 }
-.btn-tactile:active {
-  transform: scale(0.97);
+
+/* Coach rotation glide on persistent marker node */
+.buzo-coach-rotator {
+  transition: transform 280ms var(--ease-out);
+  will-change: transform;
+}
+
+/* Print Stylesheet for Boarding Pass */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #buzo-printable-pass,
+  #buzo-printable-pass * {
+    visibility: visible;
+  }
+  #buzo-printable-pass {
+    position: fixed;
+    left: 50%;
+    top: 24px;
+    transform: translateX(-50%);
+    width: 100%;
+    max-width: 440px;
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .buzo-pulse-ring,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce {
+    animation: none !important;
+  }
 }
-
-.ticket-notch-left {
-  position: relative;
-}
-.ticket-notch-left::before {
-  content: '';
-  position: absolute;
-  left: -12px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 24px;
-  height: 24px;
-  background-color: hsl(var(--background));
-  border-radius: 50%;
-  border-right: 1px solid hsl(var(--border));
-  z-index: 10;
-}
-
-.ticket-notch-right {
-  position: relative;
-}
-.ticket-notch-right::after {
-  content: '';
-  position: absolute;
-  right: -12px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 24px;
-  height: 24px;
-  background-color: hsl(var(--background));
-  border-radius: 50%;
-  border-left: 1px solid hsl(var(--border));
-  z-index: 10;
-}
-
-.badge-gold {
-  background: hsl(var(--secondary));
-  color: hsl(var(--foreground));
-  border: 1px solid hsl(var(--border));
-}
-

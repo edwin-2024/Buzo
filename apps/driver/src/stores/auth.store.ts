@@ -1,30 +1,34 @@
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { create } from "zustand"
+import { persist } from "zustand/middleware"
+import { queryClient } from "@/lib/query-client"
 
 interface User {
-    id: string;
-    email: string;
-    name: string;
-    role: string;
+  id: string
+  email: string
+  name: string
+  role: string
 }
 
 interface AuthState {
-    token: string | null;
-    user: User | null;
-    setAuth: (token: string, user: User) => void;
-    logout: () => void;
+  token: string | null
+  user: User | null
+  setAuth: (token: string, user: User) => void
+  logout: () => void
 }
 
 export const useAuthStore = create<AuthState>()(
-    persist(
-        (set) => ({
-            token: null,
-            user: null,
-            setAuth: (token, user) => set({ token, user }),
-            logout: () => set({ token: null, user: null }),
-        }),
-        {
-            name: "auth-storage",
-        }
-    )
-);
+  persist(
+    (set) => ({
+      token: null,
+      user: null,
+      setAuth: (token, user) => set({ token, user }),
+      logout: () => {
+        set({ token: null, user: null })
+        queryClient.clear()
+      },
+    }),
+    {
+      name: "auth-storage",
+    }
+  )
+)
