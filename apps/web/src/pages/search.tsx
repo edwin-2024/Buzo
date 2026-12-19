@@ -68,6 +68,7 @@ export function SearchPage() {
   const [sortBy, setSortBy] = useState<SortBy>("departure")
   const [timeWindow, setTimeWindow] = useState<TimeWindow>("ALL")
   const [includePastTrips, setIncludePastTrips] = useState(false)
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [expandedTripId, setExpandedTripId] = useState<string | null>(null)
   const [dateOpen, setDateOpen] = useState(false)
   const [swapRotation, setSwapRotation] = useState(0)
@@ -396,16 +397,39 @@ export function SearchPage() {
       </div>
 
       <div className="grid gap-6 md:grid-cols-4">
-        {/* Sidebar Filters */}
+        {/* Sidebar Filters (collapsible on narrow screens so results appear above the fold) */}
         <aside className="md:col-span-1">
           <Card className="card-luxe overflow-hidden rounded-2xl md:sticky md:top-[76px]">
-            <CardHeader className="border-b border-border bg-secondary/40 p-4 pb-3">
-              <CardTitle className="flex items-center gap-2 text-sm font-bold">
-                <Filter className="h-4 w-4 text-primary-ink" />
-                Filter &amp; sort
-              </CardTitle>
+            <CardHeader className="border-b border-border bg-secondary/40 p-0">
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((prev) => !prev)}
+                aria-expanded={filtersOpen}
+                className="btn-tactile flex w-full items-center justify-between p-4 pb-3 text-left md:pointer-events-none cursor-pointer"
+              >
+                <CardTitle className="flex items-center gap-2 text-sm font-bold">
+                  <Filter className="h-4 w-4 text-primary-ink" />
+                  Filter &amp; sort
+                </CardTitle>
+                <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground md:hidden">
+                  {timeWindow !== "ALL" || includePastTrips || sortBy !== "departure"
+                    ? "Active"
+                    : "Options"}
+                  <ChevronDown
+                    className={cn(
+                      "h-4 w-4 transition-transform duration-150",
+                      filtersOpen && "rotate-180"
+                    )}
+                  />
+                </span>
+              </button>
             </CardHeader>
-            <CardContent className="space-y-5 p-4 text-sm">
+            <CardContent
+              className={cn(
+                "space-y-5 p-4 text-sm md:block",
+                filtersOpen ? "block" : "hidden"
+              )}
+            >
               {/* Sort Pills */}
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">

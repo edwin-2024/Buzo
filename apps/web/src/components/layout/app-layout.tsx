@@ -13,7 +13,7 @@ export function AppLayout() {
       </main>
       <ChatbotWidget />
       <footer className="border-t border-border bg-card/50 py-7">
-        <div className="container mx-auto flex flex-col items-start justify-between gap-5 px-4 sm:flex-row sm:items-center sm:px-6">
+        <div className="container mx-auto flex max-w-7xl flex-col items-start justify-between gap-5 px-4 sm:flex-row sm:items-center sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-primary/10 text-primary-ink">
               <Bus className="h-4 w-4" />

@@ -221,8 +221,20 @@ export function HomePage() {
     return ids
   }, [busLocations])
 
-  // Upcoming departures for the Swiss timetable hero preview
-  const timetableRows = useMemo(() => activeTrips.slice(0, 4), [activeTrips])
+  // Upcoming departures for the Swiss timetable hero preview (live coaches first, then chronological)
+  const timetableRows = useMemo(() => {
+    return [...activeTrips]
+      .sort((a, b) => {
+        const aLive = a.status === "IN_PROGRESS" || liveBusIds.has(a.busId) ? 1 : 0
+        const bLive = b.status === "IN_PROGRESS" || liveBusIds.has(b.busId) ? 1 : 0
+        if (aLive !== bLive) return bLive - aLive
+        return (
+          new Date(a.departureTime).getTime() -
+          new Date(b.departureTime).getTime()
+        )
+      })
+      .slice(0, 4)
+  }, [activeTrips, liveBusIds])
 
   const reachableDestinations = useMemo(() => {
     const set = new Set<string>()
@@ -370,7 +382,7 @@ export function HomePage() {
     <div className="flex flex-col">
       {/* Swiss Rail Hero */}
       <section className="border-b border-border bg-background py-10 sm:py-14 lg:py-16">
-        <div className="container mx-auto space-y-8 px-4 sm:px-6">
+        <div className="container mx-auto max-w-7xl space-y-8 px-4 sm:px-6">
           <div className="grid items-center gap-8 lg:grid-cols-[1.15fr_0.85fr] lg:gap-10">
             {/* Left: Editorial Headline */}
             <motion.div
@@ -382,9 +394,11 @@ export function HomePage() {
               <div className="inline-flex items-center gap-2 rounded-full border border-border bg-secondary/70 px-3 py-1 text-xs font-medium text-foreground">
                 <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
                 <span className="font-mono tabular-nums">
-                  {liveBusIds.size > 0
-                    ? `${liveBusIds.size} live`
-                    : `${activeTrips.length} scheduled`}
+                  {tripsLoading
+                    ? "Loading schedules"
+                    : liveBusIds.size > 0
+                      ? `${liveBusIds.size} live`
+                      : `${activeTrips.length} scheduled`}
                 </span>
                 <span className="text-muted-foreground">·</span>
                 <span className="text-muted-foreground">
@@ -499,7 +513,12 @@ export function HomePage() {
                                 isLive ? "text-success" : "text-muted-foreground"
                               )}
                             >
-                              {isLive ? "Live GPS" : trip.status.replace("_", " ")}
+                              {isLive
+                                ? "Live GPS"
+                                : trip.status === "IN_PROGRESS"
+                                  ? "In progress"
+                                  : trip.status.charAt(0) +
+                                    trip.status.slice(1).toLowerCase().replace("_", " ")}
                             </span>
                           </div>
                         </div>
@@ -674,15 +693,18 @@ export function HomePage() {
                         </button>
                       )
                     })}
-                    {date && (
-                      <button
-                        type="button"
-                        onClick={() => setDate(undefined)}
-                        className="btn-tactile px-2 py-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground cursor-pointer"
-                      >
-                        Any date
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setDate(undefined)}
+                      className={cn(
+                        "btn-tactile rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer",
+                        !date
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-secondary/70 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      )}
+                    >
+                      Any date
+                    </button>
                   </div>
 
                   <Button
@@ -702,7 +724,7 @@ export function HomePage() {
 
       {/* Express Corridors Grid */}
       <section className="border-b border-border bg-card/40 py-14 sm:py-16">
-        <div className="container mx-auto px-4 sm:px-6">
+        <div className="container mx-auto max-w-7xl px-4 sm:px-6">
           <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
@@ -803,7 +825,7 @@ export function HomePage() {
 
       {/* Experience Pillars */}
       <section className="border-b border-border bg-background py-14 sm:py-16">
-        <div className="container mx-auto px-4 sm:px-6">
+        <div className="container mx-auto max-w-7xl px-4 sm:px-6">
           <div className="mb-8 max-w-2xl space-y-1.5">
             <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
               Built for predictable travel

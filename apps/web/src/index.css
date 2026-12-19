@@ -208,6 +208,15 @@
   background: hsl(var(--muted));
 }
 
+/* Swiss-muted light tiles & low-glare obsidian dark tiles (zero API key required) */
+.leaflet-tile-pane {
+  filter: saturate(0.72) contrast(0.96) brightness(1.01);
+}
+
+.dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(0.9) contrast(0.92) saturate(0.62);
+}
+
 .leaflet-popup-content-wrapper {
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));

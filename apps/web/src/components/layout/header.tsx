@@ -67,7 +67,7 @@ export function Header() {
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border bg-background/95 backdrop-blur-md">
-      <div className="container mx-auto flex h-[60px] items-center justify-between gap-2 px-4 sm:px-6">
+      <div className="container mx-auto flex h-[60px] max-w-7xl items-center justify-between gap-2 px-4 sm:px-6">
         {/* Brand & Desktop Nav */}
         <div className="flex items-center gap-6 min-w-0">
           <Link to="/" className="btn-tactile flex items-center gap-2 shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

@@ -289,7 +289,17 @@ function UserInteractionGuard({ onUserMove }: { onUserMove: () => void }) {
     const container = map.getContainer()
     const handleWheel = () => onUserMove()
     container.addEventListener("wheel", handleWheel, { passive: true })
-    return () => container.removeEventListener("wheel", handleWheel)
+
+    // Re-sync tile bounds immediately on initial layout or viewport resize
+    const rafId = window.requestAnimationFrame(() => map.invalidateSize())
+    const observer = new ResizeObserver(() => map.invalidateSize())
+    observer.observe(container)
+
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      observer.disconnect()
+      container.removeEventListener("wheel", handleWheel)
+    }
   }, [map, onUserMove])
 
   return null

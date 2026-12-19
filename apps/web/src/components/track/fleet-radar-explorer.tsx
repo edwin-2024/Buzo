@@ -145,7 +145,11 @@ const FleetBusCard = memo(function FleetBusCard({
             <span className="block text-muted-foreground">Speed</span>
             <span className="flex items-center gap-1 font-mono font-semibold tabular-nums text-foreground">
               <Gauge className="h-3 w-3 shrink-0 text-primary-ink" />
-              {hasGps ? `${Math.round(speed)} km/h` : "Awaiting GPS"}
+              {badgeState === "LIVE" || badgeState === "ON BREAK"
+                ? hasGps
+                  ? `${Math.round(speed)} km/h`
+                  : "Tracking"
+                : "Awaiting GPS"}
             </span>
           </div>
         </div>

@@ -258,7 +258,7 @@ export const TripRoster = memo(function TripRoster({
                       <p className="text-xs font-semibold text-muted-foreground">
                         Route Stations ({sortedTripStops.length})
                       </p>
-                      <div className="h-28 overflow-y-auto bg-secondary/30 rounded-xl p-2.5 border border-border/60 space-y-1 text-xs">
+                      <div className="max-h-52 overflow-y-auto bg-secondary/30 rounded-xl p-2.5 border border-border/60 space-y-1.5 text-xs">
                         {sortedTripStops.length === 0 ? (
                           <p className="text-muted-foreground py-2 text-center">
                             No stops assigned
