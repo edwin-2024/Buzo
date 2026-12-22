@@ -50,6 +50,42 @@ const QUICK_PROMPTS = [
   "Seats on the next trip",
 ] as const
 
+function sanitizeToolPayload(raw: unknown): ToolPayload | null {
+  if (!raw || typeof raw !== "object") return null
+  const record = raw as Record<string, unknown>
+  const tool = typeof record.tool === "string" ? record.tool : undefined
+  let data: ToolPayload["data"]
+  if (record.data && typeof record.data === "object") {
+    const rawData = record.data as Record<string, unknown>
+    data = {
+      tripId: typeof rawData.tripId === "string" ? rawData.tripId : undefined,
+      error: typeof rawData.error === "string" ? rawData.error : undefined,
+    }
+  }
+  return tool || data ? { tool, data } : null
+}
+
+function parseStoredMessages(raw: unknown): Message[] {
+  if (!Array.isArray(raw)) return []
+  const valid: Message[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const record = item as Record<string, unknown>
+    if (record.role !== "user" && record.role !== "assistant") continue
+    if (typeof record.content !== "string") continue
+    valid.push({
+      role: record.role,
+      content: record.content,
+      toolData: sanitizeToolPayload(record.toolData),
+      requiresAuth:
+        typeof record.requiresAuth === "boolean"
+          ? record.requiresAuth
+          : undefined,
+    })
+  }
+  return valid
+}
+
 function renderFormattedContent(text: string) {
   if (!text) return null
   const lines = text.split("\n")
@@ -104,8 +140,8 @@ export function ChatbotWidget() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY)
       if (saved) {
-        const parsed = JSON.parse(saved)
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed
+        const parsed = parseStoredMessages(JSON.parse(saved))
+        if (parsed.length > 0) return parsed
       }
     } catch {
       // ignore malformed storage
@@ -122,8 +158,20 @@ export function ChatbotWidget() {
   const messagesRef = useRef<Message[]>(messages)
   const isLoadingRef = useRef<boolean>(isLoading)
 
-  messagesRef.current = messages
-  isLoadingRef.current = isLoading
+  const updateMessages = useCallback(
+    (updater: Message[] | ((prev: Message[]) => Message[])) => {
+      const next =
+        typeof updater === "function" ? updater(messagesRef.current) : updater
+      messagesRef.current = next
+      setMessages(next)
+    },
+    []
+  )
+
+  const updateLoading = useCallback((next: boolean) => {
+    isLoadingRef.current = next
+    setIsLoading(next)
+  }, [])
 
   const flushHistoryNow = useCallback((items: Message[]) => {
     if (persistTimerRef.current !== null) {
@@ -163,7 +211,9 @@ export function ChatbotWidget() {
   // Abort active SSE stream on unmount
   useEffect(() => {
     return () => {
-      abortControllerRef.current?.abort()
+      const controller = abortControllerRef.current
+      abortControllerRef.current = null
+      controller?.abort()
     }
   }, [])
 
@@ -197,8 +247,8 @@ export function ChatbotWidget() {
     } catch {
       // ignore storage errors
     }
-    setIsLoading(false)
-    setMessages([INITIAL_MESSAGE])
+    updateLoading(false)
+    updateMessages([INITIAL_MESSAGE])
   }
 
   const sendMessage = useCallback(
@@ -215,12 +265,12 @@ export function ChatbotWidget() {
         .filter((m) => m.content && m.content.trim() !== "")
         .map((m) => ({ role: m.role, content: m.content }))
 
-      setMessages((prev) => [
+      updateMessages((prev) => [
         ...prev,
         { role: "user", content: userMsg },
         { role: "assistant", content: "", toolData: null },
       ])
-      setIsLoading(true)
+      updateLoading(true)
 
       try {
         const token = useAuthStore.getState().token
@@ -236,7 +286,7 @@ export function ChatbotWidget() {
 
         if (response.status === 401) {
           useAuthStore.getState().logout()
-          setMessages((prev) => [
+          updateMessages((prev) => [
             ...prev.slice(0, -1),
             {
               role: "assistant",
@@ -283,7 +333,7 @@ export function ChatbotWidget() {
                 }
 
                 if (parsed.error) {
-                  setMessages((prev) => [
+                  updateMessages((prev) => [
                     ...prev.slice(0, -1),
                     {
                       role: "assistant",
@@ -291,21 +341,27 @@ export function ChatbotWidget() {
                     },
                   ])
                 } else if (parsed.tool) {
-                  setMessages((prev) => {
+                  updateMessages((prev) => {
+                    if (prev.length === 0) return prev
                     const next = [...prev]
                     next[next.length - 1] = {
                       ...next[next.length - 1],
-                      toolData: { tool: parsed.tool, data: parsed.data },
+                      toolData: sanitizeToolPayload({
+                        tool: parsed.tool,
+                        data: parsed.data,
+                      }),
                     }
                     return next
                   })
-                } else if (parsed.response) {
-                  setMessages((prev) => {
+                } else if (typeof parsed.response === "string" && parsed.response) {
+                  const chunk = parsed.response
+                  updateMessages((prev) => {
+                    if (prev.length === 0) return prev
                     const next = [...prev]
                     const last = next[next.length - 1]
                     next[next.length - 1] = {
                       ...last,
-                      content: last.content + parsed.response,
+                      content: last.content + chunk,
                     }
                     return next
                   })
@@ -319,7 +375,7 @@ export function ChatbotWidget() {
       } catch (error) {
         if ((error as { name?: string })?.name === "AbortError") return
         console.error("Chat error:", error)
-        setMessages((prev) => {
+        updateMessages((prev) => {
           const next = [...prev]
           if (
             next.length > 0 &&
@@ -345,12 +401,12 @@ export function ChatbotWidget() {
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null
+          updateLoading(false)
+          flushHistoryNow(messagesRef.current)
         }
-        setIsLoading(false)
-        flushHistoryNow(messagesRef.current)
       }
     },
-    [flushHistoryNow]
+    [flushHistoryNow, updateLoading, updateMessages]
   )
 
   const handleSend = (e: React.FormEvent) => {

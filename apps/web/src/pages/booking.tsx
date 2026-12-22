@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import axios from "axios"
@@ -58,6 +58,21 @@ export function BookingPage() {
   const [step, setStep] = useState<"SEAT" | "PAYMENT">("SEAT")
   const [deck, setDeck] = useState<"ALL" | "LOWER" | "UPPER">("ALL")
   const [hoveredSeat, setHoveredSeat] = useState<number | null>(null)
+  const stepRef = useRef<"SEAT" | "PAYMENT">(step)
+
+  useEffect(() => {
+    stepRef.current = step
+  }, [step])
+
+  // If live updates remove the last selected seat during review, return to seat map
+  useEffect(() => {
+    if (step === "PAYMENT" && selectedSeats.length === 0) {
+      setStep("SEAT")
+      toast.warning(
+        "Your selected seat is no longer available. Please choose another seat."
+      )
+    }
+  }, [step, selectedSeats.length])
 
   const {
     data: trip,
@@ -119,9 +134,13 @@ export function BookingPage() {
         if (updatedStatus !== "AVAILABLE") {
           setSelectedSeats((prev) => {
             const next = prev.filter((id) => !updatedIds.includes(id))
-            if (next.length < prev.length) {
+            if (
+              next.length < prev.length &&
+              !(next.length === 0 && stepRef.current === "PAYMENT")
+            ) {
               toast.warning(
-                "A seat you selected was just reserved by another traveler."
+                "A seat you selected was just reserved by another traveler.",
+                { id: "seat-taken" }
               )
             }
             return next

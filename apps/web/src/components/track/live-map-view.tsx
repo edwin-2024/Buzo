@@ -58,6 +58,39 @@ function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;")
 }
 
+function parseCoord(value: number | string | null | undefined): number | null {
+  if (value == null || (typeof value === "string" && value.trim() === "")) {
+    return null
+  }
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
+interface CoachPopupData {
+  busNumber: string
+  isOnBreak: boolean
+  speed: number
+  lat: number
+  lng: number
+}
+
+function buildCoachPopupHtml(data: CoachPopupData): string {
+  const safeBus = escapeHtml(data.busNumber)
+  return `
+    <div style="padding:2px;font-family:var(--font-sans);min-width:150px;">
+      <div style="font-size:12px;font-weight:600;color:hsl(var(--primary-ink));">Live telemetry</div>
+      <div style="font-size:15px;font-weight:700;margin-top:2px;font-family:var(--font-mono);">
+        ${safeBus}${data.isOnBreak ? " (Paused)" : ""}
+      </div>
+      <div style="font-size:12px;color:hsl(var(--muted-foreground));margin-top:4px;font-family:var(--font-mono);font-variant-numeric:tabular-nums;">
+        Speed: ${Math.round(data.speed)} km/h<br/>
+        Lat: ${data.lat.toFixed(4)}<br/>
+        Lng: ${data.lng.toFixed(4)}
+      </div>
+    </div>
+  `
+}
+
 const COBALT_PRIMARY = "#1456DB"
 const COBALT_OUTER = "#2563EB"
 const AMBER_BREAK = "#d97706"
@@ -179,7 +212,17 @@ function CoachMarker({
   const map = useMap()
   const markerRef = useRef<L.Marker | null>(null)
   const headingRef = useRef<number | null>(heading)
-  headingRef.current = heading
+  const popupDataRef = useRef<CoachPopupData>({
+    busNumber,
+    isOnBreak,
+    speed,
+    lat: position.lat,
+    lng: position.lng,
+  })
+
+  useEffect(() => {
+    headingRef.current = heading
+  }, [heading])
 
   // Create persistent marker once on mount & clean up on unmount
   useEffect(() => {
@@ -187,9 +230,15 @@ function CoachMarker({
       icon: createCoachDivIcon(busNumber, isLive, isOnBreak, headingRef.current),
       zIndexOffset: 1000,
     }).addTo(map)
+    marker.bindPopup(buildCoachPopupHtml(popupDataRef.current))
+    const handlePopupOpen = () => {
+      marker.setPopupContent(buildCoachPopupHtml(popupDataRef.current))
+    }
+    marker.on("popupopen", handlePopupOpen)
     markerRef.current = marker
 
     return () => {
+      marker.off("popupopen", handlePopupOpen)
       marker.remove()
       markerRef.current = null
     }
@@ -203,26 +252,23 @@ function CoachMarker({
     )
   }, [busNumber, isLive, isOnBreak])
 
-  // Update position & popup content without remounting marker
+  // Update position & refresh popup content only when open (freshly populated on popupopen)
   useEffect(() => {
+    const nextPopupData: CoachPopupData = {
+      busNumber,
+      isOnBreak,
+      speed,
+      lat: position.lat,
+      lng: position.lng,
+    }
+    popupDataRef.current = nextPopupData
     const marker = markerRef.current
     if (!marker) return
     marker.setLatLng([position.lat, position.lng])
 
-    const safeBus = escapeHtml(busNumber)
-    marker.bindPopup(`
-      <div style="padding:2px;font-family:var(--font-sans);min-width:150px;">
-        <div style="font-size:12px;font-weight:600;color:hsl(var(--primary-ink));">Live telemetry</div>
-        <div style="font-size:15px;font-weight:700;margin-top:2px;font-family:var(--font-mono);">
-          ${safeBus}${isOnBreak ? " (Paused)" : ""}
-        </div>
-        <div style="font-size:12px;color:hsl(var(--muted-foreground));margin-top:4px;font-family:var(--font-mono);font-variant-numeric:tabular-nums;">
-          Speed: ${Math.round(speed)} km/h<br/>
-          Lat: ${position.lat.toFixed(4)}<br/>
-          Lng: ${position.lng.toFixed(4)}
-        </div>
-      </div>
-    `)
+    if (marker.isPopupOpen()) {
+      marker.setPopupContent(buildCoachPopupHtml(nextPopupData))
+    }
   }, [position.lat, position.lng, speed, busNumber, isOnBreak])
 
   // Smoothly rotate existing `.buzo-coach-rotator` node on heading change
@@ -495,15 +541,10 @@ export function LiveMapView({ tripId }: { tripId: string }) {
       .get(`/buses/${trip.busId}/location`, { signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return
-        if (
-          res.data &&
-          res.data.latitude !== undefined &&
-          res.data.longitude !== undefined
-        ) {
-          setBusLocation({
-            lat: parseFloat(res.data.latitude),
-            lng: parseFloat(res.data.longitude),
-          })
+        const lat = parseCoord(res.data?.latitude)
+        const lng = parseCoord(res.data?.longitude)
+        if (lat !== null && lng !== null) {
+          setBusLocation({ lat, lng })
           setBusSpeed(typeof res.data.speed === "number" ? res.data.speed : 0)
           setBusHeading(
             typeof res.data.heading === "number" ? res.data.heading : null
@@ -553,11 +594,10 @@ export function LiveMapView({ tripId }: { tripId: string }) {
         heading?: number
         updatedAt?: string
       }) => {
-        if (data && data.latitude !== undefined && data.longitude !== undefined) {
-          setBusLocation({
-            lat: parseFloat(String(data.latitude)),
-            lng: parseFloat(String(data.longitude)),
-          })
+        const lat = parseCoord(data?.latitude)
+        const lng = parseCoord(data?.longitude)
+        if (lat !== null && lng !== null) {
+          setBusLocation({ lat, lng })
           if (typeof data.speed === "number") setBusSpeed(data.speed)
           if (typeof data.heading === "number") setBusHeading(data.heading)
           setLastUpdated(new Date(data.updatedAt || Date.now()))
@@ -608,15 +648,20 @@ export function LiveMapView({ tripId }: { tripId: string }) {
   const sortedStops = useMemo(() => getOrderedStops(trip), [trip])
 
   const validStops = useMemo(
-    () => sortedStops.filter((s) => s.stop?.latitude && s.stop?.longitude),
+    () =>
+      sortedStops.filter(
+        (s) =>
+          parseCoord(s.stop?.latitude) !== null &&
+          parseCoord(s.stop?.longitude) !== null
+      ),
     [sortedStops]
   )
 
   const routePoints = useMemo<[number, number][]>(
     () =>
       validStops.map((s) => [
-        parseFloat(String(s.stop!.latitude)),
-        parseFloat(String(s.stop!.longitude)),
+        parseCoord(s.stop!.latitude)!,
+        parseCoord(s.stop!.longitude)!,
       ]),
     [validStops]
   )
@@ -888,7 +933,6 @@ export function LiveMapView({ tripId }: { tripId: string }) {
           className="h-full w-full"
         >
           <TileLayer
-            key={theme}
             attribution={MAP_ATTRIBUTION}
             url={MAP_TILE_URLS[theme]}
           />
@@ -917,9 +961,11 @@ export function LiveMapView({ tripId }: { tripId: string }) {
           )}
 
           {sortedStops.map((s, idx) => {
-            if (!s.stop?.latitude || !s.stop?.longitude) return null
-            const lat = parseFloat(String(s.stop.latitude))
-            const lng = parseFloat(String(s.stop.longitude))
+            const stop = s.stop
+            if (!stop) return null
+            const lat = parseCoord(stop.latitude)
+            const lng = parseCoord(stop.longitude)
+            if (lat === null || lng === null) return null
             const isFirst = idx === 0
             const isLast = idx === sortedStops.length - 1
             const distFromBus = busLocation
@@ -956,7 +1002,7 @@ export function LiveMapView({ tripId }: { tripId: string }) {
                       )}
                     </div>
                     <div className="mt-0.5 text-sm font-bold text-popover-foreground">
-                      {s.stop.name}
+                      {stop.name}
                     </div>
                     {etaFromBus !== null && (
                       <div className="mt-1.5 flex items-center gap-1 border-t border-border pt-1.5 font-mono text-xs font-semibold tabular-nums text-primary-ink">

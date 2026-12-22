@@ -3,6 +3,7 @@ import { Bus } from "lucide-react"
 
 import { Header } from "./header"
 import { ChatbotWidget } from "@/components/chatbot/widget"
+import { ErrorBoundary } from "@/components/error-boundary"
 
 export function AppLayout() {
   return (
@@ -11,7 +12,9 @@ export function AppLayout() {
       <main className="flex-1">
         <Outlet />
       </main>
-      <ChatbotWidget />
+      <ErrorBoundary fallback={null}>
+        <ChatbotWidget />
+      </ErrorBoundary>
       <footer className="border-t border-border bg-card/50 py-7">
         <div className="container mx-auto flex max-w-7xl flex-col items-start justify-between gap-5 px-4 sm:flex-row sm:items-center sm:px-6">
           <div className="flex items-center gap-3">

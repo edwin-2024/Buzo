@@ -127,20 +127,40 @@ export function PaymentPage() {
   }, [myBookings, tripId])
 
   const firstBooking = pendingTripBookings[0]
-  const parsedCreatedMs = firstBooking?.createdAt
-    ? new Date(firstBooking.createdAt).getTime()
+  const firstBookingId = firstBooking?.id ?? null
+  const firstBookingCreatedAt = firstBooking?.createdAt ?? null
+  const parsedCreatedMs = firstBookingCreatedAt
+    ? new Date(firstBookingCreatedAt).getTime()
     : NaN
-  const expiresAtMs = Number.isFinite(parsedCreatedMs)
+  const serverExpiresAtMs = Number.isFinite(parsedCreatedMs)
     ? parsedCreatedMs + HOLD_DURATION_SECONDS * 1000
-    : Date.now() + HOLD_DURATION_SECONDS * 1000
+    : null
 
+  const fallbackExpiryRef = useRef<{
+    bookingId: string
+    expiresAtMs: number
+  } | null>(null)
   const [timeLeftSeconds, setTimeLeftSeconds] = useState<number>(() =>
-    Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000))
+    serverExpiresAtMs !== null
+      ? Math.max(0, Math.floor((serverExpiresAtMs - Date.now()) / 1000))
+      : HOLD_DURATION_SECONDS
   )
   const hasInvalidatedExpiryRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!firstBooking) return
+    if (!firstBookingId) return
+
+    let targetExpiresAtMs = serverExpiresAtMs
+    if (targetExpiresAtMs === null) {
+      if (fallbackExpiryRef.current?.bookingId !== firstBookingId) {
+        fallbackExpiryRef.current = {
+          bookingId: firstBookingId,
+          expiresAtMs: Date.now() + HOLD_DURATION_SECONDS * 1000,
+        }
+      }
+      targetExpiresAtMs = fallbackExpiryRef.current.expiresAtMs
+    }
+    const expiresAtMs = targetExpiresAtMs
 
     const updateTimer = () => {
       const remaining = Math.max(
@@ -150,9 +170,9 @@ export function PaymentPage() {
       setTimeLeftSeconds(remaining)
       if (
         remaining <= 0 &&
-        hasInvalidatedExpiryRef.current !== firstBooking.id
+        hasInvalidatedExpiryRef.current !== firstBookingId
       ) {
-        hasInvalidatedExpiryRef.current = firstBooking.id
+        hasInvalidatedExpiryRef.current = firstBookingId
         queryClient.invalidateQueries({ queryKey: ["my-bookings"] })
         queryClient.invalidateQueries({ queryKey: ["seats", tripId] })
       }
@@ -161,9 +181,9 @@ export function PaymentPage() {
     updateTimer()
     const interval = setInterval(updateTimer, 1000)
     return () => clearInterval(interval)
-  }, [firstBooking, expiresAtMs, tripId, queryClient])
+  }, [firstBookingId, serverExpiresAtMs, tripId, queryClient])
 
-  const isExpired = firstBooking ? timeLeftSeconds <= 0 : false
+  const isExpired = firstBookingId ? timeLeftSeconds <= 0 : false
   const minutes = Math.floor(timeLeftSeconds / 60)
   const seconds = timeLeftSeconds % 60
   const formattedCountdown = `${String(minutes).padStart(2, "0")}:${String(

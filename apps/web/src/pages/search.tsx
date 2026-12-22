@@ -73,7 +73,7 @@ export function SearchPage() {
   const [dateOpen, setDateOpen] = useState(false)
   const [swapRotation, setSwapRotation] = useState(0)
 
-  const { data: stops } = useQuery<Stop[]>({
+  const { data: stops, isLoading: stopsLoading } = useQuery<Stop[]>({
     queryKey: ["stops"],
     queryFn: async () => {
       const { data } = await api.get("/stops")
@@ -81,13 +81,46 @@ export function SearchPage() {
     },
   })
 
-  const { data: trips, isLoading, isError } = useQuery<Trip[]>({
-    queryKey: ["trips"],
+  const originParam = useMemo(
+    () => (source ? stops?.find((s) => s.id === source)?.name : undefined),
+    [source, stops]
+  )
+  const destinationParam = useMemo(
+    () =>
+      destination ? stops?.find((s) => s.id === destination)?.name : undefined,
+    [destination, stops]
+  )
+
+  const needsStopLookup = Boolean(source || destination)
+  const canQueryTrips = !needsStopLookup || !stopsLoading
+
+  const {
+    data: trips,
+    isLoading: tripsLoading,
+    isError,
+  } = useQuery<Trip[]>({
+    queryKey: [
+      "trips",
+      {
+        source: source || null,
+        destination: destination || null,
+        origin: originParam || null,
+        destinationName: destinationParam || null,
+        date: dateStr || null,
+      },
+    ],
     queryFn: async () => {
-      const { data } = await api.get("/trips")
+      const params: Record<string, string> = {}
+      if (originParam) params.origin = originParam
+      if (destinationParam) params.destination = destinationParam
+      if (dateStr) params.date = dateStr
+      const { data } = await api.get("/trips", { params })
       return data
     },
+    enabled: canQueryTrips,
   })
+
+  const isLoading = tripsLoading || (needsStopLookup && stopsLoading)
 
   const selectedDate = useMemo(() => {
     if (!dateStr) return undefined
@@ -117,9 +150,8 @@ export function SearchPage() {
     setSwapRotation((prev) => prev + 180)
   }
 
-  const sourceName = stops?.find((s) => s.id === source)?.name || "All origins"
-  const destName =
-    stops?.find((s) => s.id === destination)?.name || "All destinations"
+  const sourceName = originParam || "All origins"
+  const destName = destinationParam || "All destinations"
 
   const { matchingBookableTrips, hiddenPastCount } = useMemo(() => {
     if (!Array.isArray(trips)) {
@@ -131,8 +163,10 @@ export function SearchPage() {
 
     for (const trip of trips) {
       if (dateStr) {
-        const tripDate = format(new Date(trip.departureTime), "yyyy-MM-dd")
-        if (tripDate !== dateStr) continue
+        const dep = new Date(trip.departureTime)
+        if (Number.isNaN(dep.getTime())) continue
+        const tripDateUtc = dep.toISOString().slice(0, 10)
+        if (tripDateUtc !== dateStr) continue
       }
 
       const routeStops = getOrderedStops(trip)
