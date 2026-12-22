@@ -181,14 +181,15 @@ export function useDriverSocket({
             longitude: payload.longitude,
             heading: payload.heading,
             speed: payload.speed,
-            forcePersist: payload.forcePersist,
+            forcePersist: Boolean(payload.forcePersist),
           })
           const latest = pendingLocationsRef.current.get(busId)
           if (
             latest &&
             latest.latitude === payload.latitude &&
             latest.longitude === payload.longitude &&
-            latest.speed === payload.speed
+            latest.speed === payload.speed &&
+            Boolean(latest.forcePersist) === Boolean(payload.forcePersist)
           ) {
             pendingLocationsRef.current.delete(busId)
           }
@@ -231,32 +232,50 @@ export function useDriverSocket({
 
       if (connected && socket) {
         socket.emit("busLocationUpdate", payload)
+        return
       }
 
       if (shouldHttpFallback) {
         const online = typeof navigator === "undefined" ? true : navigator.onLine
+        const existing = pendingLocationsRef.current.get(payload.busId)
+        const nextPayload: LocationPayload = {
+          ...payload,
+          forcePersist: Boolean(payload.forcePersist || existing?.forcePersist),
+        }
+
         if (!online) {
-          pendingLocationsRef.current.set(payload.busId, payload)
+          pendingLocationsRef.current.set(payload.busId, nextPayload)
           updateQueuedCount()
           return
         }
 
         api
           .patch(`/buses/${payload.busId}/location`, {
-            latitude: payload.latitude,
-            longitude: payload.longitude,
-            heading: payload.heading,
-            speed: payload.speed,
-            forcePersist: payload.forcePersist,
+            latitude: nextPayload.latitude,
+            longitude: nextPayload.longitude,
+            heading: nextPayload.heading,
+            speed: nextPayload.speed,
+            forcePersist: nextPayload.forcePersist,
           })
           .then(() => {
-            if (pendingLocationsRef.current.get(payload.busId) === payload) {
+            if (existing && pendingLocationsRef.current.get(payload.busId) === existing) {
               pendingLocationsRef.current.delete(payload.busId)
               updateQueuedCount()
             }
           })
           .catch(() => {
-            pendingLocationsRef.current.set(payload.busId, payload)
+            const current = pendingLocationsRef.current.get(payload.busId)
+            if (current && current !== existing) {
+              if (nextPayload.forcePersist && !current.forcePersist) {
+                pendingLocationsRef.current.set(payload.busId, {
+                  ...current,
+                  forcePersist: true,
+                })
+                updateQueuedCount()
+              }
+              return
+            }
+            pendingLocationsRef.current.set(payload.busId, nextPayload)
             updateQueuedCount()
           })
       }
