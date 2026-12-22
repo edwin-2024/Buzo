@@ -169,6 +169,46 @@ export class BookingRepository {
         });
     }
 
+    async releaseExpiredReservationsForPassenger(passengerId: string): Promise<{
+        releasedCount: number;
+        tripSeatMap: [string, string[]][];
+    }> {
+        const cutoffDate = new Date(Date.now() - RESERVATION_HOLD_MS);
+        const expired = await this.db.booking.findMany({
+            where: {
+                passengerId,
+                paymentStatus: "PENDING",
+                createdAt: { lt: cutoffDate },
+            },
+            select: { id: true, seatId: true, tripId: true },
+        });
+
+        if (expired.length === 0) {
+            return { releasedCount: 0, tripSeatMap: [] };
+        }
+
+        const bookingIds = expired.map((b) => b.id);
+        const seatIds = expired.map((b) => b.seatId);
+        const map = new Map<string, string[]>();
+        for (const b of expired) {
+            const list = map.get(b.tripId) || [];
+            list.push(b.seatId);
+            map.set(b.tripId, list);
+        }
+
+        await this.db.$transaction(async (tx) => {
+            await this.releasePendingSeats(tx, bookingIds, seatIds);
+        }, {
+            maxWait: 10000,
+            timeout: 20000,
+        });
+
+        return {
+            releasedCount: expired.length,
+            tripSeatMap: Array.from(map.entries()),
+        };
+    }
+
     async cleanupExpiredReservations(tripId?: string) {
         const cutoffDate = new Date(Date.now() - RESERVATION_HOLD_MS);
         const whereClause: Prisma.BookingWhereInput = {

@@ -1,5 +1,19 @@
 import { prisma, Prisma } from "@buzo/db";
 
+export const CUID_REGEX = /^c[a-z0-9]{19,}$/;
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isValidTzOffsetMinutes(
+    tzOffsetMinutes?: number
+): tzOffsetMinutes is number {
+    return (
+        typeof tzOffsetMinutes === "number" &&
+        Number.isInteger(tzOffsetMinutes) &&
+        tzOffsetMinutes >= -840 &&
+        tzOffsetMinutes <= 840
+    );
+}
+
 export class TripRepository {
     constructor(private readonly db: typeof prisma = prisma) {}
 
@@ -86,18 +100,23 @@ export class TripRepository {
         });
     }
 
-    private createStopRelationFilter(stopName: string): Prisma.TripWhereInput {
+    private createStopRelationFilter(stopQuery: string): Prisma.TripWhereInput {
+        const trimmed = stopQuery.trim();
+        const isCuid = CUID_REGEX.test(trimmed);
+
         return {
             route: {
                 stops: {
-                    some: {
-                        stop: {
-                            name: {
-                                contains: stopName.trim(),
-                                mode: "insensitive",
-                            },
-                        },
-                    },
+                    some: isCuid
+                        ? { stopId: trimmed }
+                        : {
+                              stop: {
+                                  name: {
+                                      contains: trimmed,
+                                      mode: "insensitive",
+                                  },
+                              },
+                          },
                 },
             },
         };
@@ -106,19 +125,42 @@ export class TripRepository {
     buildSearchWhere(
         origin?: string,
         destination?: string,
-        date?: string
+        date?: string,
+        tzOffsetMinutes?: number
     ): Prisma.TripWhereInput {
         const whereClause: Prisma.TripWhereInput = {};
 
         if (date) {
-            const dateStr = date.includes("T") ? date.split("T")[0] : date;
-            const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
-            const endOfDay = new Date(`${dateStr}T23:59:59.999Z`);
-            if (!isNaN(startOfDay.getTime()) && !isNaN(endOfDay.getTime())) {
-                whereClause.departureTime = {
-                    gte: startOfDay,
-                    lte: endOfDay,
-                };
+            const trimmedDate = date.trim();
+            const dateStr = trimmedDate.includes("T")
+                ? trimmedDate.split("T")[0]
+                : trimmedDate;
+            if (dateStr && ISO_DATE_REGEX.test(dateStr)) {
+                const [yStr, mStr, dStr] = dateStr.split("-");
+                const y = Number(yStr);
+                const m = Number(mStr);
+                const d = Number(dStr);
+                const checkDate = new Date(Date.UTC(y, m - 1, d));
+                const isRealCalendarDate =
+                    checkDate.getUTCFullYear() === y &&
+                    checkDate.getUTCMonth() === m - 1 &&
+                    checkDate.getUTCDate() === d;
+
+                if (isRealCalendarDate) {
+                    const offsetMs = isValidTzOffsetMinutes(tzOffsetMinutes)
+                        ? tzOffsetMinutes * 60_000
+                        : 0;
+                    const startOfDay = new Date(
+                        Date.UTC(y, m - 1, d, 0, 0, 0, 0) + offsetMs
+                    );
+                    const endOfDay = new Date(
+                        Date.UTC(y, m - 1, d, 23, 59, 59, 999) + offsetMs
+                    );
+                    whereClause.departureTime = {
+                        gte: startOfDay,
+                        lte: endOfDay,
+                    };
+                }
             }
         }
 
@@ -142,9 +184,15 @@ export class TripRepository {
     async searchTrips(
         origin?: string,
         destination?: string,
-        date?: string
+        date?: string,
+        tzOffsetMinutes?: number
     ) {
-        const where = this.buildSearchWhere(origin, destination, date);
+        const where = this.buildSearchWhere(
+            origin,
+            destination,
+            date,
+            tzOffsetMinutes
+        );
 
         return this.db.trip.findMany({
             where,

@@ -277,5 +277,97 @@ describe("Socket.IO Authentication & Broadcast Authorization Suite", () => {
             expect(breakEvent.busId).toBe(targetBusId);
             expect(driverSpy).not.toHaveBeenCalled();
         });
+
+        it("should reject invalid busLocationUpdate payloads and normalize valid heading/delay edge cases", async () => {
+            const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
+            spies.push(locationSpy);
+
+            const observer = await connectClient();
+            const admin = await connectClient({
+                auth: { token: signToken({ userId: "admin-validator", role: "ADMIN" }) },
+            });
+
+            observer.emit("bus:join", targetBusId);
+            await sleep(40);
+
+            const invalidPayloads = [
+                { busId: "   ", latitude: 12.97, longitude: 77.59, heading: 0, speed: 10 },
+                { busId: targetBusId, latitude: 91, longitude: 77.59, heading: 0, speed: 10 },
+                { busId: targetBusId, latitude: -91, longitude: 77.59, heading: 0, speed: 10 },
+                { busId: targetBusId, latitude: 12.97, longitude: 181, heading: 0, speed: 10 },
+                { busId: targetBusId, latitude: 12.97, longitude: -181, heading: 0, speed: 10 },
+                { busId: targetBusId, latitude: 12.97, longitude: 77.59, heading: 0, speed: -5 },
+            ];
+
+            for (const payload of invalidPayloads) {
+                admin.emit("busLocationUpdate", payload);
+            }
+            await sleep(100);
+            expect(locationSpy).not.toHaveBeenCalled();
+
+            // Fractional positive delay (0.5) must emit 1, not 0
+            const fractionalDelayPromise = waitForEvent(observer, "bus:delay");
+            admin.emit("bus:delay", { busId: targetBusId, delayMinutes: 0.5, reason: "Slow traffic" });
+            const fractionalDelay = await fractionalDelayPromise;
+            expect(fractionalDelay.delayMinutes).toBe(1);
+
+            // Exact 0 clears active delay
+            const zeroDelayPromise = waitForEvent(observer, "bus:delay");
+            admin.emit("bus:delay", { busId: targetBusId, delayMinutes: 0, reason: "Cleared" });
+            const zeroDelay = await zeroDelayPromise;
+            expect(zeroDelay.delayMinutes).toBe(0);
+        });
+
+        it("should reject NaN/Infinity heading and speed values directly without JSON coercion", async () => {
+            const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
+            spies.push(locationSpy);
+
+            const handlers = new Map<string, (data: any) => Promise<void>>();
+            let connectionHandler: ((socket: any) => void) | null = null;
+            const emitted: Array<{ room: string; event: string; payload: any }> = [];
+
+            const mockIo: any = {
+                on: (event: string, fn: any) => {
+                    if (event === "connection") connectionHandler = fn;
+                },
+                to: (room: string) => ({
+                    emit: (event: string, payload: any) => emitted.push({ room, event, payload }),
+                }),
+            };
+
+            const mockSocket: any = {
+                id: "mock-admin-sock",
+                data: { user: { userId: "admin-1", role: "ADMIN" } },
+                on: (event: string, fn: any) => handlers.set(event, fn),
+                join: () => {},
+                leave: () => {},
+            };
+
+            registerBusSocket(mockIo);
+            connectionHandler!(mockSocket);
+
+            const onLocation = handlers.get("busLocationUpdate")!;
+            const onDelay = handlers.get("bus:delay")!;
+
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: NaN, speed: 10 });
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: Infinity, speed: 10 });
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 90, speed: NaN });
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 90, speed: Infinity });
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 90, speed: -Infinity });
+            await onLocation({ busId: targetBusId, latitude: NaN, longitude: 77.5, heading: 90, speed: 10 });
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: Infinity, heading: 90, speed: 10 });
+            expect(locationSpy).not.toHaveBeenCalled();
+
+            // Heading normalized to [0, 360); omitted/null heading and speed default to 0
+            await onLocation({ busId: ` ${targetBusId} `, latitude: 12.9, longitude: 77.5, heading: -90, speed: undefined });
+            expect(locationSpy).toHaveBeenCalledWith(targetBusId, 12.9, 77.5, 270, 0, { forcePersist: false });
+
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 450, speed: null });
+            expect(locationSpy).toHaveBeenCalledWith(targetBusId, 12.9, 77.5, 90, 0, { forcePersist: false });
+
+            await onDelay({ busId: targetBusId, delayMinutes: NaN });
+            await onDelay({ busId: targetBusId, delayMinutes: Infinity });
+            expect(emitted).toHaveLength(0);
+        });
     });
 });

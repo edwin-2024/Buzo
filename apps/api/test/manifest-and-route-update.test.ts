@@ -785,12 +785,20 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
                 tripIds: [],
                 seatIds: [],
             } as any);
+            const releaseSpy = spyOn(
+                BookingRepository.prototype,
+                "releaseExpiredReservationsForPassenger"
+            ).mockResolvedValue({
+                releasedCount: 0,
+                tripSeatMap: [],
+            });
             const repoSpy = spyOn(BookingRepository.prototype, "findMyBookings").mockResolvedValue([]);
-            spies.push(cleanupSpy, repoSpy);
+            spies.push(cleanupSpy, releaseSpy, repoSpy);
 
             const result = await bookingService.findMyBookings("passenger-1");
             expect(result).toEqual([]);
             expect(cleanupSpy).not.toHaveBeenCalled();
+            expect(releaseSpy).toHaveBeenCalledWith("passenger-1");
             expect(repoSpy).toHaveBeenCalledWith("passenger-1");
         });
     });

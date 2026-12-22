@@ -1,7 +1,7 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import { errorHandler } from "../src/middleware/error.middleware";
 import { bookingService } from "../src/services/booking.service";
-import { bookingRepository } from "../src/repositories/booking.repository";
+import { bookingRepository, BookingRepository } from "../src/repositories/booking.repository";
 import { userRepository } from "../src/repositories/user.repository";
 import { tripRepository } from "../src/repositories/trip.repository";
 import { seatRepository } from "../src/repositories/seat.repository";
@@ -213,6 +213,111 @@ describe("Reservation Hold, Expiry & Concurrency Suite", () => {
             expect(broadcastSpy).toHaveBeenCalledWith("trip-1", ["seat-5"], SeatStatus.AVAILABLE);
 
             cleanupSpy.mockRestore();
+            broadcastSpy.mockRestore();
+        });
+    });
+
+    describe("Booking Repository & Service - Passenger-Scoped Lazy Expiry", () => {
+        it("performs zero transactions when passenger has no expired pending reservations", async () => {
+            let capturedWhere: any = null;
+            let transactionCount = 0;
+
+            const mockDb = {
+                booking: {
+                    findMany: async (args: any) => {
+                        capturedWhere = args.where;
+                        return [];
+                    },
+                },
+                $transaction: async () => {
+                    transactionCount++;
+                },
+            };
+
+            const repo = new BookingRepository(mockDb as any);
+            const result = await repo.releaseExpiredReservationsForPassenger("passenger-clean");
+
+            expect(capturedWhere.passengerId).toBe("passenger-clean");
+            expect(capturedWhere.paymentStatus).toBe("PENDING");
+            expect(capturedWhere.createdAt.lt).toBeInstanceOf(Date);
+            expect(transactionCount).toBe(0);
+            expect(result).toEqual({ releasedCount: 0, tripSeatMap: [] });
+
+            const releaseSpy = spyOn(bookingRepository, "releaseExpiredReservationsForPassenger").mockResolvedValue(
+                result
+            );
+            const myBookingsSpy = spyOn(bookingRepository, "findMyBookings").mockResolvedValue([]);
+            const broadcastSpy = spyOn(socketModule, "broadcastSeatUpdate").mockImplementation(() => {});
+
+            await bookingService.findMyBookings("passenger-clean");
+            expect(broadcastSpy).not.toHaveBeenCalled();
+
+            releaseSpy.mockRestore();
+            myBookingsSpy.mockRestore();
+            broadcastSpy.mockRestore();
+        });
+
+        it("releases only expired holds for that passenger inside a transaction and broadcasts seat updates", async () => {
+            let deletedBookingIds: string[] = [];
+            let freedSeatIds: string[] = [];
+            let transactionCount = 0;
+
+            const mockDb = {
+                booking: {
+                    findMany: async () => [
+                        { id: "b-exp-1", seatId: "s-1", tripId: "trip-a" },
+                        { id: "b-exp-2", seatId: "s-2", tripId: "trip-a" },
+                        { id: "b-exp-3", seatId: "s-3", tripId: "trip-b" },
+                    ],
+                },
+                $transaction: async (fn: (tx: any) => Promise<any>) => {
+                    transactionCount++;
+                    return fn({
+                        booking: {
+                            deleteMany: async (args: any) => {
+                                deletedBookingIds = args.where.id.in;
+                                return { count: deletedBookingIds.length };
+                            },
+                        },
+                        seat: {
+                            updateMany: async (args: any) => {
+                                freedSeatIds = args.where.id.in;
+                                return { count: freedSeatIds.length };
+                            },
+                        },
+                    });
+                },
+            };
+
+            const repo = new BookingRepository(mockDb as any);
+            const releaseResult = await repo.releaseExpiredReservationsForPassenger("passenger-exp");
+
+            expect(transactionCount).toBe(1);
+            expect(deletedBookingIds).toEqual(["b-exp-1", "b-exp-2", "b-exp-3"]);
+            expect(freedSeatIds).toEqual(["s-1", "s-2", "s-3"]);
+            expect(releaseResult).toEqual({
+                releasedCount: 3,
+                tripSeatMap: [
+                    ["trip-a", ["s-1", "s-2"]],
+                    ["trip-b", ["s-3"]],
+                ],
+            });
+
+            const releaseSpy = spyOn(bookingRepository, "releaseExpiredReservationsForPassenger").mockResolvedValue(
+                releaseResult
+            );
+            const myBookingsSpy = spyOn(bookingRepository, "findMyBookings").mockResolvedValue([]);
+            const broadcastSpy = spyOn(socketModule, "broadcastSeatUpdate").mockImplementation(() => {});
+
+            const bookings = await bookingService.findMyBookings("passenger-exp");
+
+            expect(bookings).toEqual([]);
+            expect(broadcastSpy).toHaveBeenCalledTimes(2);
+            expect(broadcastSpy).toHaveBeenCalledWith("trip-a", ["s-1", "s-2"], SeatStatus.AVAILABLE);
+            expect(broadcastSpy).toHaveBeenCalledWith("trip-b", ["s-3"], SeatStatus.AVAILABLE);
+
+            releaseSpy.mockRestore();
+            myBookingsSpy.mockRestore();
             broadcastSpy.mockRestore();
         });
     });

@@ -4,6 +4,7 @@ import { driverRepository } from "../repositories/driver.repository";
 import { userRepository } from "../repositories/user.repository";
 import { busRepository } from "../repositories/bus.repository";
 import { tokenRevocationService } from "./token-revocation.service";
+import { AppError } from "../middleware/error.middleware";
 
 import type {
     AssignBusInput,
@@ -19,7 +20,7 @@ export class DriverService {
         const driver = await driverRepository.findById(id);
 
         if (!driver) {
-            throw new Error("Driver not found");
+            throw new AppError(404, "Driver not found");
         }
 
         return driver;
@@ -58,21 +59,12 @@ export class DriverService {
         driverId: string,
         input: AssignBusInput
     ) {
-        const driver = await this.findById(driverId);
+        await this.findById(driverId);
 
         const bus = await busRepository.findById(input.busId);
 
         if (!bus) {
-            throw new Error("Bus not found");
-        }
-
-        const assigned =
-            await driverRepository.findByAssignedBusId(
-                input.busId
-            );
-
-        if (assigned && assigned.id !== driver.id) {
-            throw new Error("Bus already assigned");
+            throw new AppError(404, "Bus not found");
         }
 
         return driverRepository.assignBus(

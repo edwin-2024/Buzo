@@ -90,23 +90,41 @@ export function registerBusSocket(io: Server) {
                 typeof data.busId !== "string" ||
                 !data.busId.trim() ||
                 typeof data.latitude !== "number" ||
+                !Number.isFinite(data.latitude) ||
+                data.latitude < -90 ||
+                data.latitude > 90 ||
                 typeof data.longitude !== "number" ||
-                isNaN(data.latitude) ||
-                isNaN(data.longitude)
+                !Number.isFinite(data.longitude) ||
+                data.longitude < -180 ||
+                data.longitude > 180
             ) {
                 return;
             }
 
-            if (!(await canBroadcastForBus(socket, data.busId))) {
+            let heading = 0;
+            if (data.heading !== undefined && data.heading !== null) {
+                if (typeof data.heading !== "number" || !Number.isFinite(data.heading)) {
+                    return;
+                }
+                heading = ((data.heading % 360) + 360) % 360;
+            }
+
+            let speed = 0;
+            if (data.speed !== undefined && data.speed !== null) {
+                if (typeof data.speed !== "number" || !Number.isFinite(data.speed) || data.speed < 0) {
+                    return;
+                }
+                speed = data.speed;
+            }
+
+            const busId = data.busId.trim();
+            if (!(await canBroadcastForBus(socket, busId))) {
                 return;
             }
 
-            const heading = typeof data.heading === "number" ? data.heading : 0;
-            const speed = typeof data.speed === "number" ? data.speed : 0;
-
             try {
                 await busLocationService.updateLocation(
-                    data.busId,
+                    busId,
                     data.latitude,
                     data.longitude,
                     heading,
@@ -130,20 +148,28 @@ export function registerBusSocket(io: Server) {
                 return;
             }
 
-            if (!(await canBroadcastForBus(socket, data.busId))) {
+            const busId = data.busId.trim();
+            if (!(await canBroadcastForBus(socket, busId))) {
                 return;
             }
 
+            const normalizedDelay =
+                data.delayMinutes === 0
+                    ? 0
+                    : data.delayMinutes < 1
+                        ? 1
+                        : Math.floor(data.delayMinutes);
+
             const payload: BusDelayEvent = {
-                busId: data.busId,
+                busId,
                 tripId: data.tripId,
-                delayMinutes: Math.floor(data.delayMinutes),
+                delayMinutes: normalizedDelay,
                 reason: data.reason || "Traffic delay",
                 timestamp: new Date().toISOString()
             };
-            io.to(data.busId).emit("bus:delay", payload);
+            io.to(busId).emit("bus:delay", payload);
             io.to("fleet").emit("bus:delay", payload);
-            console.log(`⏱️ Delay reported for bus ${data.busId}: +${payload.delayMinutes} mins (${payload.reason})`);
+            console.log(`⏱️ Delay reported for bus ${busId}: +${payload.delayMinutes} mins (${payload.reason})`);
         });
 
         socket.on("bus:break", async (data: { busId: string; tripId?: string; onBreak: boolean; reason?: string }) => {
