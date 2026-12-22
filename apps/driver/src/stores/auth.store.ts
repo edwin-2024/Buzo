@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { queryClient } from "@/lib/query-client"
+import { PENDING_STATUSES_STORAGE_KEY } from "@/hooks/use-driver-socket"
 
 interface User {
   id: string
@@ -23,6 +24,11 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       setAuth: (token, user) => set({ token, user }),
       logout: () => {
+        try {
+          localStorage.removeItem(PENDING_STATUSES_STORAGE_KEY)
+        } catch {
+          // Ignore storage removal errors
+        }
         set({ token: null, user: null })
         queryClient.clear()
       },

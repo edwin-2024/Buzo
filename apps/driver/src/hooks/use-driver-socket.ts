@@ -153,12 +153,22 @@ export function useDriverSocket({
           if (latest === patch || (latest && latest.status === patch.status)) {
             pendingStatusesRef.current.delete(tripId)
             savePendingStatuses(pendingStatusesRef.current)
+            if (isMountedRef.current) {
+              onStatusPatchFlushedRef.current?.(patch, pendingStatusesRef.current.size)
+            }
           }
-          if (isMountedRef.current) {
-            onStatusPatchFlushedRef.current?.(patch, pendingStatusesRef.current.size)
+        } catch (err) {
+          const status = (err as { response?: { status?: number } })?.response?.status
+          const isPermanentClientError =
+            typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429
+          if (isPermanentClientError) {
+            const latest = pendingStatusesRef.current.get(tripId)
+            if (latest === patch || (latest && latest.status === patch.status)) {
+              pendingStatusesRef.current.delete(tripId)
+              savePendingStatuses(pendingStatusesRef.current)
+            }
           }
-        } catch {
-          // Keep in queue for next reconnect/backoff flush
+          // Transient failures stay in queue for next reconnect/backoff flush
         }
       }
 

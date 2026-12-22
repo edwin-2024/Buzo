@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return this.props.children
     }
 
-    const detail = this.state.error?.message?.trim()
+    const detail = import.meta.env.DEV ? this.state.error?.message?.trim() : undefined
 
     return (
       <div
