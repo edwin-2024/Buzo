@@ -1,3 +1,5 @@
+import { getSocketUrl } from "./env";
+
 export const STATUTORY_FEE = 25;
 
 export interface SeatFareBreakdown {
@@ -96,8 +98,7 @@ export const WEB_PORTAL_URL =
 export const DRIVER_PORTAL_URL =
   import.meta.env.VITE_DRIVER_URL || "http://localhost:5175";
 
-export const API_SOCKET_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:3000";
+export const API_SOCKET_URL = getSocketUrl();
 
 export function formatPortalHost(url: string): string {
   try {

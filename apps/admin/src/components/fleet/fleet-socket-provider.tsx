@@ -70,7 +70,9 @@ export function FleetSocketProvider({ children }: { children: ReactNode }) {
 
     const socket = io(getSocketUrl(), {
       auth: { token },
-      reconnectionAttempts: 5,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 10000,
     })
 
     const onConnect = () => {

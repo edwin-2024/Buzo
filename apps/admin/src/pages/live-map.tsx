@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet"
 import "leaflet/dist/leaflet.css"
@@ -303,7 +303,10 @@ export function LiveMapPage() {
   }, [locationArray])
 
   const fitPointsRef = useRef<[number, number][]>(validPoints)
-  fitPointsRef.current = validPoints
+  // Sync before paint so child MapController passive effects read fresh points.
+  useLayoutEffect(() => {
+    fitPointsRef.current = validPoints
+  }, [validPoints])
 
   const defaultCenter: [number, number] =
     validPoints.length > 0 ? validPoints[0] : [12.9716, 77.5946]
@@ -511,7 +514,6 @@ export function LiveMapPage() {
                 />
 
                 <TileLayer
-                  key={theme}
                   attribution={MAP_ATTRIBUTION}
                   url={MAP_TILE_URLS[theme]}
                 />

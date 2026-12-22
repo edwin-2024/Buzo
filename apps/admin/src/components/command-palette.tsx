@@ -140,8 +140,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   // Refs avoid re-attaching the global keydown listener whenever `open` flips.
   const openRef = useRef(open)
   const onOpenChangeRef = useRef(onOpenChange)
-  openRef.current = open
-  onOpenChangeRef.current = onOpenChange
+  useEffect(() => {
+    openRef.current = open
+    onOpenChangeRef.current = onOpenChange
+  }, [open, onOpenChange])
 
   const { data: routes } = useQuery<PaletteRoute[]>({
     queryKey: ["routes"],
