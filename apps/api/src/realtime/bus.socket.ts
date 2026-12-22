@@ -53,15 +53,19 @@ export function registerBusSocket(io: Server) {
         console.log(`🔌 ${socket.id} connected`);
 
         socket.on("bus:join", (busId: string) => {
-            socket.join(busId);
-
-            console.log(`${socket.id} joined ${busId}`);
+            if (typeof busId === "string" && busId.trim()) {
+                const trimmedBusId = busId.trim();
+                socket.join(trimmedBusId);
+                console.log(`${socket.id} joined ${trimmedBusId}`);
+            }
         });
 
         socket.on("bus:leave", (busId: string) => {
-            socket.leave(busId);
-
-            console.log(`${socket.id} left ${busId}`);
+            if (typeof busId === "string" && busId.trim()) {
+                const trimmedBusId = busId.trim();
+                socket.leave(trimmedBusId);
+                console.log(`${socket.id} left ${trimmedBusId}`);
+            }
         });
 
         socket.on("trip:join", (tripId: string) => {
@@ -177,20 +181,21 @@ export function registerBusSocket(io: Server) {
                 return;
             }
 
-            if (!(await canBroadcastForBus(socket, data.busId))) {
+            const busId = data.busId.trim();
+            if (!(await canBroadcastForBus(socket, busId))) {
                 return;
             }
 
             const payload: BusBreakEvent = {
-                busId: data.busId,
+                busId,
                 tripId: data.tripId,
                 onBreak: data.onBreak,
                 reason: data.reason,
                 timestamp: new Date().toISOString()
             };
-            io.to(data.busId).emit("bus:break", payload);
+            io.to(busId).emit("bus:break", payload);
             io.to("fleet").emit("bus:break", payload);
-            console.log(`☕ Bus ${data.busId} break status: ${payload.onBreak ? "ON_BREAK" : "RESUMED"}`);
+            console.log(`☕ Bus ${busId} break status: ${payload.onBreak ? "ON_BREAK" : "RESUMED"}`);
         });
 
         socket.on("disconnect", () => {

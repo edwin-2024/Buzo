@@ -249,38 +249,47 @@ describe("Reservation Hold, Expiry & Concurrency Suite", () => {
             const myBookingsSpy = spyOn(bookingRepository, "findMyBookings").mockResolvedValue([]);
             const broadcastSpy = spyOn(socketModule, "broadcastSeatUpdate").mockImplementation(() => {});
 
-            await bookingService.findMyBookings("passenger-clean");
-            expect(broadcastSpy).not.toHaveBeenCalled();
-
-            releaseSpy.mockRestore();
-            myBookingsSpy.mockRestore();
-            broadcastSpy.mockRestore();
+            try {
+                await bookingService.findMyBookings("passenger-clean");
+                expect(broadcastSpy).not.toHaveBeenCalled();
+            } finally {
+                releaseSpy.mockRestore();
+                myBookingsSpy.mockRestore();
+                broadcastSpy.mockRestore();
+            }
         });
 
         it("releases only expired holds for that passenger inside a transaction and broadcasts seat updates", async () => {
             let deletedBookingIds: string[] = [];
+            let deleteWhere: any = null;
             let freedSeatIds: string[] = [];
+            let seatUpdateWhere: any = null;
             let transactionCount = 0;
+
+            const mockRows = [
+                { id: "b-exp-1", seatId: "s-1", tripId: "trip-a" },
+                { id: "b-exp-2", seatId: "s-2", tripId: "trip-a" },
+                { id: "b-exp-3", seatId: "s-3", tripId: "trip-b" },
+            ];
 
             const mockDb = {
                 booking: {
-                    findMany: async () => [
-                        { id: "b-exp-1", seatId: "s-1", tripId: "trip-a" },
-                        { id: "b-exp-2", seatId: "s-2", tripId: "trip-a" },
-                        { id: "b-exp-3", seatId: "s-3", tripId: "trip-b" },
-                    ],
+                    findMany: async () => mockRows,
                 },
                 $transaction: async (fn: (tx: any) => Promise<any>) => {
                     transactionCount++;
                     return fn({
                         booking: {
+                            findMany: async () => mockRows,
                             deleteMany: async (args: any) => {
+                                deleteWhere = args.where;
                                 deletedBookingIds = args.where.id.in;
                                 return { count: deletedBookingIds.length };
                             },
                         },
                         seat: {
                             updateMany: async (args: any) => {
+                                seatUpdateWhere = args.where;
                                 freedSeatIds = args.where.id.in;
                                 return { count: freedSeatIds.length };
                             },
@@ -294,7 +303,11 @@ describe("Reservation Hold, Expiry & Concurrency Suite", () => {
 
             expect(transactionCount).toBe(1);
             expect(deletedBookingIds).toEqual(["b-exp-1", "b-exp-2", "b-exp-3"]);
+            expect(deleteWhere.paymentStatus).toBe("PENDING");
+            expect(deleteWhere.createdAt?.lt).toBeInstanceOf(Date);
             expect(freedSeatIds).toEqual(["s-1", "s-2", "s-3"]);
+            expect(seatUpdateWhere.status).toBe(SeatStatus.RESERVED);
+            expect(seatUpdateWhere.booking).toEqual({ is: null });
             expect(releaseResult).toEqual({
                 releasedCount: 3,
                 tripSeatMap: [
@@ -309,16 +322,53 @@ describe("Reservation Hold, Expiry & Concurrency Suite", () => {
             const myBookingsSpy = spyOn(bookingRepository, "findMyBookings").mockResolvedValue([]);
             const broadcastSpy = spyOn(socketModule, "broadcastSeatUpdate").mockImplementation(() => {});
 
-            const bookings = await bookingService.findMyBookings("passenger-exp");
+            try {
+                const bookings = await bookingService.findMyBookings("passenger-exp");
 
-            expect(bookings).toEqual([]);
-            expect(broadcastSpy).toHaveBeenCalledTimes(2);
-            expect(broadcastSpy).toHaveBeenCalledWith("trip-a", ["s-1", "s-2"], SeatStatus.AVAILABLE);
-            expect(broadcastSpy).toHaveBeenCalledWith("trip-b", ["s-3"], SeatStatus.AVAILABLE);
+                expect(bookings).toEqual([]);
+                expect(broadcastSpy).toHaveBeenCalledTimes(2);
+                expect(broadcastSpy).toHaveBeenCalledWith("trip-a", ["s-1", "s-2"], SeatStatus.AVAILABLE);
+                expect(broadcastSpy).toHaveBeenCalledWith("trip-b", ["s-3"], SeatStatus.AVAILABLE);
+            } finally {
+                releaseSpy.mockRestore();
+                myBookingsSpy.mockRestore();
+                broadcastSpy.mockRestore();
+            }
+        });
 
-            releaseSpy.mockRestore();
-            myBookingsSpy.mockRestore();
-            broadcastSpy.mockRestore();
+        it("skips deletion and seat updates when a concurrent payment or sweeper wins the TOCTOU race", async () => {
+            let deleteCalled = false;
+            let seatUpdateCalled = false;
+
+            const mockDb = {
+                booking: {
+                    findMany: async () => [{ id: "b-race-1", seatId: "s-race-1", tripId: "trip-race" }],
+                },
+                $transaction: async (fn: (tx: any) => Promise<any>) => {
+                    return fn({
+                        booking: {
+                            findMany: async () => [],
+                            deleteMany: async () => {
+                                deleteCalled = true;
+                                return { count: 0 };
+                            },
+                        },
+                        seat: {
+                            updateMany: async () => {
+                                seatUpdateCalled = true;
+                                return { count: 0 };
+                            },
+                        },
+                    });
+                },
+            };
+
+            const repo = new BookingRepository(mockDb as any);
+            const releaseResult = await repo.releaseExpiredReservationsForPassenger("passenger-race");
+
+            expect(deleteCalled).toBe(false);
+            expect(seatUpdateCalled).toBe(false);
+            expect(releaseResult).toEqual({ releasedCount: 0, tripSeatMap: [] });
         });
     });
 

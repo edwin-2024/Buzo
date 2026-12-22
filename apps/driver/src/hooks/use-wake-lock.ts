@@ -16,9 +16,18 @@ export function useWakeLock(enabled: boolean): void {
     const requestLock = async () => {
       if (cancelled || document.visibilityState !== "visible") return
       try {
-        sentinel = await navigator.wakeLock.request("screen")
+        const nextSentinel = await navigator.wakeLock.request("screen")
+        if (cancelled || document.visibilityState !== "visible") {
+          void nextSentinel.release().catch(() => {
+            // Ignore release failures when cancelled before lock resolved
+          })
+          return
+        }
+        sentinel = nextSentinel
         sentinel.addEventListener("release", () => {
-          sentinel = null
+          if (sentinel === nextSentinel) {
+            sentinel = null
+          }
         })
       } catch {
         // Browser denied or device is in battery saver mode — fail silently

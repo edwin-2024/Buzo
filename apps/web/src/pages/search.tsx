@@ -91,10 +91,20 @@ export function SearchPage() {
     [destination, stops]
   )
 
+  const selectedDate = useMemo(() => {
+    if (!dateStr) return undefined
+    try {
+      const parsed = parseISO(dateStr)
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed
+    } catch {
+      return undefined
+    }
+  }, [dateStr])
+
   const needsStopLookup = Boolean(source || destination)
   const canQueryTrips = !needsStopLookup || !stopsLoading
   const tzOffsetMinutes = dateStr
-    ? String(new Date().getTimezoneOffset())
+    ? String((selectedDate ?? new Date()).getTimezoneOffset())
     : null
 
   const {
@@ -128,16 +138,6 @@ export function SearchPage() {
   })
 
   const isLoading = tripsLoading || (needsStopLookup && stopsLoading)
-
-  const selectedDate = useMemo(() => {
-    if (!dateStr) return undefined
-    try {
-      const parsed = parseISO(dateStr)
-      return Number.isNaN(parsed.getTime()) ? undefined : parsed
-    } catch {
-      return undefined
-    }
-  }, [dateStr])
 
   const updateParams = (updates: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams)
