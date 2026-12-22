@@ -4,52 +4,39 @@ export const BOARDED_STORAGE_KEY = "buzo-driver-boarded-v1"
 export const ACTIVE_TRIP_STORAGE_KEY = "buzo-driver-active-trip-id-v1"
 
 export function normalizeManifestResponse(raw: unknown, fallbackTripId: string): ManifestData {
-  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-  const listSource = Array.isArray(raw)
-    ? raw
-    : Array.isArray(obj.passengers)
-      ? obj.passengers
-      : Array.isArray(obj.manifest)
-        ? obj.manifest
-        : Array.isArray(obj.bookings)
-          ? obj.bookings
-          : []
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const listSource = Array.isArray(obj.passengers) ? obj.passengers : []
 
   const passengers: ManifestPassenger[] = listSource
     .map((entry, idx) => {
-      const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>
-      const seatObj = (item.seat && typeof item.seat === "object" ? item.seat : {}) as Record<
-        string,
-        unknown
-      >
-      const passengerObj = (
-        item.passenger && typeof item.passenger === "object" ? item.passenger : {}
-      ) as Record<string, unknown>
-
-      const seatNum = Number(item.seatNumber ?? seatObj.seatNumber ?? 0)
-      const passengerName = String(
-        item.passengerName ?? passengerObj.name ?? item.name ?? "Passenger"
-      )
-      const passengerEmailRaw = item.passengerEmail ?? passengerObj.email
+      const item = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {}
+      const seatNum = Number(item.seatNumber ?? 0)
       const passengerEmail =
-        typeof passengerEmailRaw === "string" && passengerEmailRaw.trim()
-          ? passengerEmailRaw
+        typeof item.passengerEmail === "string" && item.passengerEmail.trim()
+          ? item.passengerEmail
           : undefined
-      const paymentStatus = String(item.paymentStatus ?? "PENDING").toUpperCase()
-      const bookingId = String(item.bookingId ?? item.id ?? `seat-${seatNum}-${idx}`)
 
       return {
-        bookingId,
+        bookingId:
+          typeof item.bookingId === "string" && item.bookingId
+            ? item.bookingId
+            : `seat-${seatNum}-${idx}`,
         seatNumber: Number.isFinite(seatNum) ? seatNum : 0,
-        passengerName,
+        passengerName:
+          typeof item.passengerName === "string" && item.passengerName.trim()
+            ? item.passengerName
+            : "Passenger",
         passengerEmail,
-        paymentStatus,
+        paymentStatus:
+          typeof item.paymentStatus === "string" && item.paymentStatus.trim()
+            ? item.paymentStatus.toUpperCase()
+            : "PENDING",
       }
     })
     .sort((a, b) => a.seatNumber - b.seatNumber)
 
   return {
-    tripId: String(obj.tripId ?? fallbackTripId),
+    tripId: typeof obj.tripId === "string" && obj.tripId ? obj.tripId : fallbackTripId,
     routeName: typeof obj.routeName === "string" ? obj.routeName : undefined,
     busNumber: typeof obj.busNumber === "string" ? obj.busNumber : undefined,
     capacity: typeof obj.capacity === "number" ? obj.capacity : undefined,

@@ -421,7 +421,6 @@ export const LiveRouteMap = memo(function LiveRouteMap({
             style={{ height: "100%", width: "100%" }}
           >
             <TileLayer
-              key={theme}
               attribution={MAP_ATTRIBUTION}
               url={MAP_TILE_URLS[theme]}
             />

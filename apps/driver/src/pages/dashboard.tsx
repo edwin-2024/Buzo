@@ -23,7 +23,7 @@ import { ActiveCockpitHud } from "@/components/cockpit/active-cockpit-hud"
 import { ManifestDrawer } from "@/components/cockpit/manifest-drawer"
 import { ConcludeTripModal } from "@/components/cockpit/conclude-trip-modal"
 import { TripRoster } from "@/components/roster/trip-roster"
-import type { CockpitTab, TripItem } from "@/types/driver"
+import type { CockpitTab, TripItem, TripStatusPatch } from "@/types/driver"
 
 const EMPTY_BOARDED_MAP: Record<string, boolean> = {}
 
@@ -116,7 +116,28 @@ export function DashboardPage() {
 
   useWakeLock(Boolean(activeTrip))
 
-  const socketApi = useDriverSocket({ token, activeTrip })
+  const handleStatusPatchFlushed = useCallback(
+    (patch: TripStatusPatch, remainingStatusCount: number) => {
+      queryClient.setQueryData<TripItem[]>(["my-trips"], (old) =>
+        old ? old.map((t) => (t.id === patch.tripId ? { ...t, status: patch.status } : t)) : old
+      )
+      if (remainingStatusCount === 0) {
+        setActionAlert((prev) =>
+          prev && prev.includes("queued to retry") ? null : prev
+        )
+      }
+      useCockpitStore
+        .getState()
+        .announce(`Synced trip status update (${patch.status}).`)
+    },
+    [queryClient]
+  )
+
+  const socketApi = useDriverSocket({
+    token,
+    activeTrip,
+    onStatusPatchFlushed: handleStatusPatchFlushed,
+  })
 
   const clearWatchersRef = useRef<() => void>(() => {})
   const resetSimProgressRef = useRef<(tripId: string | null) => void>(() => {})

@@ -6,7 +6,7 @@ interface User {
   id: string
   email: string
   name: string
-  role: string
+  role: "PASSENGER" | "DRIVER" | "ADMIN"
 }
 
 interface AuthState {

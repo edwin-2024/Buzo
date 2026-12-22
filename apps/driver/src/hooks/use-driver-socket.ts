@@ -5,9 +5,57 @@ import { getSocketUrl } from "@/lib/env"
 import { useCockpitStore } from "@/stores/cockpit.store"
 import type { LocationPayload, TripItem, TripStatusPatch } from "@/types/driver"
 
+export const PENDING_STATUSES_STORAGE_KEY = "buzo-driver-pending-statuses"
+const STATUS_RETRY_BASE_MS = 2000
+const STATUS_RETRY_MAX_MS = 30000
+
+function loadPendingStatuses(): Map<string, TripStatusPatch> {
+  const map = new Map<string, TripStatusPatch>()
+  try {
+    const raw = localStorage.getItem(PENDING_STATUSES_STORAGE_KEY)
+    if (!raw) return map
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return map
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+      const candidate = entry as Record<string, unknown>
+      if (
+        typeof candidate.tripId === "string" &&
+        candidate.tripId.length > 0 &&
+        typeof candidate.status === "string" &&
+        candidate.status.length > 0
+      ) {
+        map.set(candidate.tripId, {
+          tripId: candidate.tripId,
+          status: candidate.status,
+        })
+      }
+    }
+  } catch {
+    // Ignore malformed JSON or unavailable storage
+  }
+  return map
+}
+
+function savePendingStatuses(map: Map<string, TripStatusPatch>): void {
+  try {
+    if (map.size === 0) {
+      localStorage.removeItem(PENDING_STATUSES_STORAGE_KEY)
+    } else {
+      localStorage.setItem(
+        PENDING_STATUSES_STORAGE_KEY,
+        JSON.stringify(Array.from(map.values()))
+      )
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
 interface UseDriverSocketParams {
   token: string | null
   activeTrip: TripItem | null
+  onStatusPatchFlushed?: (patch: TripStatusPatch, remainingStatusCount: number) => void
 }
 
 export interface DriverSocketApi {
@@ -21,47 +69,102 @@ export interface DriverSocketApi {
 /**
  * Manages the Socket.IO connection lifecycle only while an active trip is running.
  * Tracks browser online/offline state, replays active break/delay events on reconnect,
- * and queues failed HTTP location/status patches for automatic flush on reconnect.
+ * persists failed HTTP status patches across reloads, and flushes queued updates
+ * independently of the active trip or socket lifecycle.
  */
-export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): DriverSocketApi {
+export function useDriverSocket({
+  token,
+  activeTrip,
+  onStatusPatchFlushed,
+}: UseDriverSocketParams): DriverSocketApi {
   const socketRef = useRef<Socket | null>(null)
   const activeTripRef = useRef<TripItem | null>(activeTrip)
+  const tokenRef = useRef<string | null>(token)
+  const onStatusPatchFlushedRef = useRef(onStatusPatchFlushed)
   const pendingLocationsRef = useRef<Map<string, LocationPayload>>(new Map())
   const pendingStatusesRef = useRef<Map<string, TripStatusPatch>>(new Map())
   const isFlushingRef = useRef(false)
   const hadConnectedRef = useRef(false)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const retryAttemptRef = useRef(0)
+  const isMountedRef = useRef(true)
+  const flushPendingPatchesRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
     activeTripRef.current = activeTrip
   }, [activeTrip])
+
+  useEffect(() => {
+    onStatusPatchFlushedRef.current = onStatusPatchFlushed
+  }, [onStatusPatchFlushed])
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      clearRetryTimer()
+    }
+  }, [clearRetryTimer])
 
   const updateQueuedCount = useCallback(() => {
     const total = pendingLocationsRef.current.size + pendingStatusesRef.current.size
     useCockpitStore.getState().setQueuedPatchCount(total)
   }, [])
 
+  const scheduleStatusRetry = useCallback(() => {
+    if (!isMountedRef.current) return
+    if (retryTimerRef.current !== null) return
+    if (pendingStatusesRef.current.size === 0) return
+    if (!tokenRef.current) return
+    if (typeof navigator !== "undefined" && !navigator.onLine) return
+
+    const delay = Math.min(
+      STATUS_RETRY_MAX_MS,
+      STATUS_RETRY_BASE_MS * 2 ** retryAttemptRef.current
+    )
+    retryAttemptRef.current += 1
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null
+      void flushPendingPatchesRef.current()
+    }, delay)
+  }, [])
+
   const flushPendingPatches = useCallback(async () => {
     if (isFlushingRef.current) return
     if (typeof navigator !== "undefined" && !navigator.onLine) return
+    if (!tokenRef.current) return
     if (pendingLocationsRef.current.size === 0 && pendingStatusesRef.current.size === 0) return
 
     isFlushingRef.current = true
     try {
       const statusEntries = Array.from(pendingStatusesRef.current.entries())
       for (const [tripId, patch] of statusEntries) {
+        if (!tokenRef.current) break
         try {
           await api.patch(`/trips/${patch.tripId}`, { status: patch.status })
           const latest = pendingStatusesRef.current.get(tripId)
-          if (latest && latest.status === patch.status) {
+          if (latest === patch || (latest && latest.status === patch.status)) {
             pendingStatusesRef.current.delete(tripId)
+            savePendingStatuses(pendingStatusesRef.current)
+          }
+          if (isMountedRef.current) {
+            onStatusPatchFlushedRef.current?.(patch, pendingStatusesRef.current.size)
           }
         } catch {
-          // Keep in queue for next reconnect flush
+          // Keep in queue for next reconnect/backoff flush
         }
       }
 
       const locEntries = Array.from(pendingLocationsRef.current.entries())
       for (const [busId, payload] of locEntries) {
+        if (!tokenRef.current) break
         try {
           await api.patch(`/buses/${payload.busId}/location`, {
             latitude: payload.latitude,
@@ -86,15 +189,29 @@ export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): D
     } finally {
       isFlushingRef.current = false
       updateQueuedCount()
+      if (pendingStatusesRef.current.size === 0) {
+        retryAttemptRef.current = 0
+        clearRetryTimer()
+      } else {
+        scheduleStatusRetry()
+      }
     }
-  }, [updateQueuedCount])
+  }, [updateQueuedCount, clearRetryTimer, scheduleStatusRetry])
+
+  useEffect(() => {
+    flushPendingPatchesRef.current = flushPendingPatches
+  }, [flushPendingPatches])
 
   const queueStatusPatch = useCallback(
     (patch: TripStatusPatch) => {
       pendingStatusesRef.current.set(patch.tripId, patch)
+      savePendingStatuses(pendingStatusesRef.current)
       updateQueuedCount()
+      retryAttemptRef.current = 0
+      clearRetryTimer()
+      scheduleStatusRetry()
     },
-    [updateQueuedCount]
+    [updateQueuedCount, clearRetryTimer, scheduleStatusRetry]
   )
 
   const emitLocation = useCallback(
@@ -123,7 +240,7 @@ export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): D
             forcePersist: payload.forcePersist,
           })
           .then(() => {
-            if (pendingLocationsRef.current.has(payload.busId)) {
+            if (pendingLocationsRef.current.get(payload.busId) === payload) {
               pendingLocationsRef.current.delete(payload.busId)
               updateQueuedCount()
             }
@@ -167,16 +284,33 @@ export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): D
     []
   )
 
-  // Window online / offline tracking
+  // Hydrate persisted status patches, track online/offline state, and flush independently of activeTrip
   useEffect(() => {
+    const persisted = loadPendingStatuses()
+    for (const [tripId, patch] of persisted.entries()) {
+      if (!pendingStatusesRef.current.has(tripId)) {
+        pendingStatusesRef.current.set(tripId, patch)
+      }
+    }
+    updateQueuedCount()
+
+    if (pendingStatusesRef.current.size > 0 && tokenRef.current) {
+      retryAttemptRef.current = 0
+      clearRetryTimer()
+      void flushPendingPatches()
+    }
+
     const store = useCockpitStore.getState()
     const handleOnline = () => {
       store.setIsOnline(true)
       store.announce("Network connection restored. Syncing telemetry updates.")
+      retryAttemptRef.current = 0
+      clearRetryTimer()
       void flushPendingPatches()
     }
     const handleOffline = () => {
       store.setIsOnline(false)
+      clearRetryTimer()
       store.announce("Network offline. Telemetry updates will queue until reconnected.")
     }
 
@@ -185,8 +319,24 @@ export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): D
     return () => {
       window.removeEventListener("online", handleOnline)
       window.removeEventListener("offline", handleOffline)
+      clearRetryTimer()
     }
-  }, [flushPendingPatches])
+  }, [clearRetryTimer, flushPendingPatches, updateQueuedCount])
+
+  // Flush queued patches whenever auth token becomes available; pause retries if logged out
+  useEffect(() => {
+    tokenRef.current = token
+    if (!token) {
+      clearRetryTimer()
+      retryAttemptRef.current = 0
+      return
+    }
+    if (pendingStatusesRef.current.size > 0) {
+      retryAttemptRef.current = 0
+      clearRetryTimer()
+      void flushPendingPatches()
+    }
+  }, [token, clearRetryTimer, flushPendingPatches])
 
   // Socket.IO connection only when authenticated AND an active trip is running
   const activeTripId = activeTrip?.id ?? null
@@ -235,6 +385,8 @@ export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): D
       }
       hadConnectedRef.current = true
       replayActiveState()
+      retryAttemptRef.current = 0
+      clearRetryTimer()
       void flushPendingPatches()
     }
 
@@ -260,7 +412,7 @@ export function useDriverSocket({ token, activeTrip }: UseDriverSocketParams): D
       socketRef.current = null
       useCockpitStore.getState().setSocketConnected(false)
     }
-  }, [token, activeTripId, flushPendingPatches])
+  }, [token, activeTripId, clearRetryTimer, flushPendingPatches])
 
   return {
     emitLocation,
