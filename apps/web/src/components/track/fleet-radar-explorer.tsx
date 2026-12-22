@@ -284,9 +284,8 @@ export function FleetRadarExplorer() {
     return map
   }, [locations, liveOverrides])
 
-  const activeTrips = useMemo(() => {
+  const allFleetItems = useMemo(() => {
     if (!Array.isArray(trips)) return [] as FleetCardItem[]
-    const q = searchQuery.trim().toLowerCase()
 
     return trips
       .filter((t) => t.status !== "CANCELLED" && t.status !== "COMPLETED")
@@ -310,6 +309,12 @@ export function FleetRadarExplorer() {
           badgeState,
         }
       })
+  }, [trips, locationByBusId, breakByBusId, nowMs])
+
+  const activeTrips = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+
+    return allFleetItems
       .filter((item) => {
         if (fleetFilter === "LIVE" && item.badgeState !== "LIVE") return false
         if (fleetFilter === "SCHEDULED" && item.badgeState !== "SCHEDULED") {
@@ -334,23 +339,25 @@ export function FleetRadarExplorer() {
           new Date(b.trip.departureTime).getTime()
         )
       })
-  }, [trips, locationByBusId, breakByBusId, searchQuery, fleetFilter, nowMs])
+  }, [allFleetItems, searchQuery, fleetFilter])
 
   const fleetStats = useMemo(() => {
-    const allActive = Array.isArray(trips)
-      ? trips.filter((t) => t.status !== "CANCELLED" && t.status !== "COMPLETED")
-      : []
-    const liveCount = allActive.filter((t) => {
-      const loc = locationByBusId.get(t.busId)
-      return Boolean(loc && isLocationFresh(t.status, loc.updatedAt, nowMs))
-    }).length
+    let live = 0
+    let onBreak = 0
+    let scheduled = 0
+    for (const item of allFleetItems) {
+      if (item.badgeState === "LIVE") live += 1
+      else if (item.badgeState === "ON BREAK") onBreak += 1
+      else scheduled += 1
+    }
 
     return {
-      total: allActive.length,
-      live: liveCount,
-      scheduled: Math.max(0, allActive.length - liveCount),
+      total: allFleetItems.length,
+      live,
+      onBreak,
+      scheduled,
     }
-  }, [trips, locationByBusId, nowMs])
+  }, [allFleetItems])
 
   const handleTrackTrip = useMemo(
     () => (id: string) => navigate(`/track?tripId=${id}`),
@@ -414,13 +421,26 @@ export function FleetRadarExplorer() {
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-2.5 shrink-0 sm:flex">
+        <div
+          className={cn(
+            "grid gap-2.5 shrink-0 sm:flex",
+            fleetStats.onBreak > 0 ? "grid-cols-2" : "grid-cols-3"
+          )}
+        >
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-center">
             <div className="font-mono text-lg font-extrabold leading-tight tabular-nums text-success">
               {fleetStats.live}
             </div>
             <div className="text-xs text-muted-foreground">Live</div>
           </div>
+          {fleetStats.onBreak > 0 && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-center">
+              <div className="font-mono text-lg font-extrabold leading-tight tabular-nums text-warning">
+                {fleetStats.onBreak}
+              </div>
+              <div className="text-xs text-muted-foreground">On break</div>
+            </div>
+          )}
           <div className="rounded-xl border border-border bg-secondary px-3.5 py-2 text-center">
             <div className="font-mono text-lg font-extrabold leading-tight tabular-nums text-foreground">
               {fleetStats.scheduled}

@@ -93,6 +93,9 @@ export function SearchPage() {
 
   const needsStopLookup = Boolean(source || destination)
   const canQueryTrips = !needsStopLookup || !stopsLoading
+  const tzOffsetMinutes = dateStr
+    ? String(new Date().getTimezoneOffset())
+    : null
 
   const {
     data: trips,
@@ -107,13 +110,17 @@ export function SearchPage() {
         origin: originParam || null,
         destinationName: destinationParam || null,
         date: dateStr || null,
+        tzOffsetMinutes,
       },
     ],
     queryFn: async () => {
       const params: Record<string, string> = {}
       if (originParam) params.origin = originParam
       if (destinationParam) params.destination = destinationParam
-      if (dateStr) params.date = dateStr
+      if (dateStr && tzOffsetMinutes !== null) {
+        params.date = dateStr
+        params.tzOffsetMinutes = tzOffsetMinutes
+      }
       const { data } = await api.get("/trips", { params })
       return data
     },
@@ -165,8 +172,8 @@ export function SearchPage() {
       if (dateStr) {
         const dep = new Date(trip.departureTime)
         if (Number.isNaN(dep.getTime())) continue
-        const tripDateUtc = dep.toISOString().slice(0, 10)
-        if (tripDateUtc !== dateStr) continue
+        const tripDateLocal = format(dep, "yyyy-MM-dd")
+        if (tripDateLocal !== dateStr) continue
       }
 
       const routeStops = getOrderedStops(trip)
