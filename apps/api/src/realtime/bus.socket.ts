@@ -18,6 +18,36 @@ export interface BusBreakEvent {
     timestamp: string;
 }
 
+async function canBroadcastForBus(socket: Socket, busId: string): Promise<boolean> {
+    const user = socket.data?.user;
+    if (!user) {
+        return false;
+    }
+
+    if (user.role === "ADMIN") {
+        return true;
+    }
+
+    if (user.role !== "DRIVER") {
+        return false;
+    }
+
+    // Cache driver assignment in socket session to eliminate 1Hz DB queries
+    let assignedBusId: string | null | undefined = socket.data.assignedBusId;
+    if (assignedBusId === undefined) {
+        try {
+            const driver = await driverRepository.findByUserId(user.userId);
+            assignedBusId = driver?.assignedBusId ?? null;
+            socket.data.assignedBusId = assignedBusId;
+        } catch (err) {
+            console.error("Error verifying driver bus assignment:", err);
+            return false;
+        }
+    }
+
+    return Boolean(assignedBusId && assignedBusId === busId);
+}
+
 export function registerBusSocket(io: Server) {
     io.on("connection", (socket: Socket) => {
         console.log(`🔌 ${socket.id} connected`);
@@ -55,14 +85,10 @@ export function registerBusSocket(io: Server) {
         });
 
         socket.on("busLocationUpdate", async (data: any) => {
-            // Guard: Passengers cannot broadcast bus telemetry
-            if (socket.data?.user && socket.data.user.role === "PASSENGER") {
-                return;
-            }
-
             if (
                 !data ||
                 typeof data.busId !== "string" ||
+                !data.busId.trim() ||
                 typeof data.latitude !== "number" ||
                 typeof data.longitude !== "number" ||
                 isNaN(data.latitude) ||
@@ -71,17 +97,8 @@ export function registerBusSocket(io: Server) {
                 return;
             }
 
-            // Driver authorization check: verify driver assignment (cached in socket session to eliminate 1Hz DB queries)
-            if (socket.data?.user && socket.data.user.role === "DRIVER") {
-                let assignedBusId = socket.data.assignedBusId;
-                if (assignedBusId === undefined) {
-                    const driver = await driverRepository.findByUserId(socket.data.user.userId);
-                    assignedBusId = driver?.assignedBusId ?? null;
-                    socket.data.assignedBusId = assignedBusId;
-                }
-                if (!assignedBusId || assignedBusId !== data.busId) {
-                    return;
-                }
+            if (!(await canBroadcastForBus(socket, data.busId))) {
+                return;
             }
 
             const heading = typeof data.heading === "number" ? data.heading : 0;
@@ -101,15 +118,22 @@ export function registerBusSocket(io: Server) {
             }
         });
 
-        socket.on("bus:delay", (data: { busId: string; tripId?: string; delayMinutes: number; reason?: string }) => {
-            // Guard: Passengers cannot report delays
-            if (socket.data?.user && socket.data.user.role === "PASSENGER") {
+        socket.on("bus:delay", async (data: { busId: string; tripId?: string; delayMinutes: number; reason?: string }) => {
+            if (
+                !data ||
+                typeof data.busId !== "string" ||
+                !data.busId.trim() ||
+                typeof data.delayMinutes !== "number" ||
+                !Number.isFinite(data.delayMinutes) ||
+                data.delayMinutes < 0
+            ) {
                 return;
             }
 
-            if (!data || !data.busId || typeof data.delayMinutes !== "number" || data.delayMinutes < 0) {
+            if (!(await canBroadcastForBus(socket, data.busId))) {
                 return;
             }
+
             const payload: BusDelayEvent = {
                 busId: data.busId,
                 tripId: data.tripId,
@@ -122,15 +146,15 @@ export function registerBusSocket(io: Server) {
             console.log(`⏱️ Delay reported for bus ${data.busId}: +${payload.delayMinutes} mins (${payload.reason})`);
         });
 
-        socket.on("bus:break", (data: { busId: string; tripId?: string; onBreak: boolean; reason?: string }) => {
-            // Guard: Passengers cannot trigger driver break status
-            if (socket.data?.user && socket.data.user.role === "PASSENGER") {
+        socket.on("bus:break", async (data: { busId: string; tripId?: string; onBreak: boolean; reason?: string }) => {
+            if (!data || typeof data.busId !== "string" || !data.busId.trim() || typeof data.onBreak !== "boolean") {
                 return;
             }
 
-            if (!data || !data.busId || typeof data.busId !== "string" || typeof data.onBreak !== "boolean") {
+            if (!(await canBroadcastForBus(socket, data.busId))) {
                 return;
             }
+
             const payload: BusBreakEvent = {
                 busId: data.busId,
                 tripId: data.tripId,

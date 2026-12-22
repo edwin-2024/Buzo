@@ -162,6 +162,13 @@ export class TripRepository {
                         },
                     },
                 },
+                seats: {
+                    select: {
+                        id: true,
+                        seatNumber: true,
+                        status: true,
+                    },
+                },
             },
             orderBy: {
                 departureTime: "asc",
@@ -205,27 +212,42 @@ export class TripRepository {
         });
     }
 
-    async findTripsByBusId(busId: string) {
-        return this.db.trip.findMany({
-            where: {
-                busId,
-                status: {
-                    in: ["SCHEDULED", "BOARDING", "IN_PROGRESS", "COMPLETED"]
-                }
-            },
+    private readonly busTripInclude = {
+        bus: true,
+        route: {
             include: {
-                bus: true,
-                route: {
-                    include: {
-                        stops: {
-                            include: { stop: true },
-                            orderBy: { order: "asc" }
-                        }
-                    }
-                }
+                stops: {
+                    include: { stop: true },
+                    orderBy: { order: "asc" as const },
+                },
             },
-            orderBy: { departureTime: "asc" }
-        });
+        },
+    };
+
+    async findTripsByBusId(busId: string) {
+        const [activeTrips, recentCompletedTrips] = await Promise.all([
+            this.db.trip.findMany({
+                where: {
+                    busId,
+                    status: {
+                        in: ["SCHEDULED", "BOARDING", "IN_PROGRESS"],
+                    },
+                },
+                include: this.busTripInclude,
+                orderBy: { departureTime: "asc" },
+            }),
+            this.db.trip.findMany({
+                where: {
+                    busId,
+                    status: "COMPLETED",
+                },
+                include: this.busTripInclude,
+                orderBy: { departureTime: "desc" },
+                take: 25,
+            }),
+        ]);
+
+        return [...activeTrips, ...recentCompletedTrips];
     }
 }
 

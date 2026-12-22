@@ -84,17 +84,7 @@ export class TripController {
             }
 
             const tripId = req.params.id as string;
-            const authorized = await this.authorizeDriverTripAccess(
-                req,
-                res,
-                tripId,
-                "Forbidden: You can only view the manifest for trips assigned to your bus"
-            );
-            if (!authorized) {
-                return;
-            }
-
-            const manifest = await tripService.getManifest(tripId);
+            const manifest = await tripService.getManifest(tripId, req.user);
 
             res.status(200).json(manifest);
         } catch (error) {

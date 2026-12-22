@@ -9,6 +9,7 @@ import type {
 } from "../validation/trip.schema";
 import { seatRepository } from "../repositories/seat.repository";
 import { stopRepository } from "../repositories/stop.repository";
+import { AppError } from "../middleware/error.middleware";
 
 export class TripService {
     async findAll() {
@@ -18,7 +19,7 @@ export class TripService {
     async findById(id: string) {
         const trip = await tripRepository.findById(id);
 
-        if (!trip) throw new Error("Trip not found");
+        if (!trip) throw new AppError(404, "Trip not found");
 
         return trip;
     }
@@ -265,11 +266,24 @@ export class TripService {
         return tripRepository.findTripsByBusId(busId);
     }
 
-    async getManifest(id: string) {
+    async getManifest(
+        id: string,
+        requester?: { userId: string; role: string }
+    ) {
         const trip = await tripRepository.findManifestById(id);
 
         if (!trip) {
-            throw new Error("Trip not found");
+            throw new AppError(404, "Trip not found");
+        }
+
+        if (requester?.role === "DRIVER") {
+            const driver = await tripRepository.findDriverByUserId(requester.userId);
+            if (!driver || driver.assignedBusId !== trip.busId) {
+                throw new AppError(
+                    403,
+                    "Forbidden: You can only view the manifest for trips assigned to your bus"
+                );
+            }
         }
 
         const passengers = trip.bookings

@@ -14,7 +14,6 @@ export class BookingService {
     }
 
     async findMyBookings(passengerId: string) {
-        await this.cleanupExpiredReservations().catch(() => {});
         return bookingRepository.findMyBookings(passengerId);
     }
 

@@ -7,8 +7,12 @@ import { routeRepository, RouteRepository } from "../src/repositories/route.repo
 import { routeService } from "../src/services/route.service";
 import { stopRepository } from "../src/repositories/stop.repository";
 import { BookingRepository } from "../src/repositories/booking.repository";
+import { bookingService } from "../src/services/booking.service";
 import { busLocationService } from "../src/services/bus-location.service";
 import { tokenRevocationService } from "../src/services/token-revocation.service";
+import { createRouteSchema, updateRouteSchema } from "../src/validation/route.schema";
+import { tripService } from "../src/services/trip.service";
+import { AppError } from "../src/middleware/error.middleware";
 
 describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
     const spies: Array<{ mockRestore: () => void }> = [];
@@ -112,31 +116,40 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
             expect(data.message).toContain("Insufficient permissions");
         });
 
-        it("should return 403 when DRIVER is assigned to a different bus", async () => {
+        it("should return 403 when DRIVER is assigned to a different bus without double trip lookup or PII leakage", async () => {
+            const findByIdSpy = spyOn(tripRepository, "findById");
             spies.push(
-                spyOn(tripRepository, "findById").mockResolvedValue(mockTrip as any),
+                findByIdSpy,
+                spyOn(tripRepository, "findManifestById").mockResolvedValue(
+                    mockTripWithBookings as any
+                ),
                 spyOn(tripRepository, "findDriverByUserId").mockResolvedValue({
                     id: "driver-rec-2",
                     userId: "driver-user-2",
                     assignedBusId: "bus-999",
                 } as any)
             );
-            const manifestSpy = spyOn(tripRepository, "findManifestById");
-            spies.push(manifestSpy);
 
             const response = await fetch(`${baseUrl}/trip-manifest-1/manifest`, {
                 headers: { Authorization: `Bearer ${otherDriverToken}` },
             });
 
             expect(response.status).toBe(403);
-            const data = (await response.json()) as any;
+            const rawText = await response.text();
+            expect(rawText).not.toContain("alice@example.com");
+            expect(rawText).not.toContain("passengers");
+            const data = JSON.parse(rawText) as any;
             expect(data.message).toContain("Forbidden");
-            expect(manifestSpy).not.toHaveBeenCalled();
+            expect(findByIdSpy).not.toHaveBeenCalled();
         });
 
         it("should return 403 when DRIVER has no assigned bus", async () => {
+            const findByIdSpy = spyOn(tripRepository, "findById");
             spies.push(
-                spyOn(tripRepository, "findById").mockResolvedValue(mockTrip as any),
+                findByIdSpy,
+                spyOn(tripRepository, "findManifestById").mockResolvedValue(
+                    mockTripWithBookings as any
+                ),
                 spyOn(tripRepository, "findDriverByUserId").mockResolvedValue({
                     id: "driver-rec-unassigned",
                     userId: "driver-user-2",
@@ -149,10 +162,15 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
             });
 
             expect(response.status).toBe(403);
+            expect(findByIdSpy).not.toHaveBeenCalled();
         });
 
         it("should return 404 when trip does not exist for DRIVER", async () => {
-            spies.push(spyOn(tripRepository, "findById").mockResolvedValue(null));
+            const findByIdSpy = spyOn(tripRepository, "findById");
+            spies.push(
+                findByIdSpy,
+                spyOn(tripRepository, "findManifestById").mockResolvedValue(null)
+            );
 
             const response = await fetch(`${baseUrl}/missing-trip/manifest`, {
                 headers: { Authorization: `Bearer ${assignedDriverToken}` },
@@ -161,6 +179,7 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
             expect(response.status).toBe(404);
             const data = (await response.json()) as any;
             expect(data.message).toBe("Trip not found");
+            expect(findByIdSpy).not.toHaveBeenCalled();
         });
 
         it("should return 404 when trip does not exist for ADMIN", async () => {
@@ -175,9 +194,10 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
             expect(data.message).toBe("Trip not found");
         });
 
-        it("should return 200 with ordered safe manifest for assigned DRIVER and never expose password", async () => {
+        it("should return 200 with ordered safe manifest for assigned DRIVER without double lookup and never expose password", async () => {
+            const findByIdSpy = spyOn(tripRepository, "findById");
             spies.push(
-                spyOn(tripRepository, "findById").mockResolvedValue(mockTrip as any),
+                findByIdSpy,
                 spyOn(tripRepository, "findDriverByUserId").mockResolvedValue({
                     id: "driver-rec-1",
                     userId: "driver-user-1",
@@ -193,6 +213,7 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
             });
 
             expect(response.status).toBe(200);
+            expect(findByIdSpy).not.toHaveBeenCalled();
             const rawText = await response.text();
             expect(rawText).not.toContain("hashed-secret-should-never-leak");
             expect(rawText).not.toContain("password");
@@ -630,6 +651,147 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
             const data = (await res.json()) as any[];
             expect(Array.isArray(data)).toBe(true);
             expect(data[0]?.busId).toBe("bus-1");
+        });
+    });
+
+    describe("Route Schema Stop Order & Monotonic Distance Validation", () => {
+        const stop1 = "cmr256we00004lwuxdd4t3p87";
+        const stop2 = "cmr256we00005lwuxdd4t3p88";
+        const stop3 = "cmr256we00006lwuxdd4t3p89";
+
+        it("should accept unique orders with monotonic non-decreasing distances even when unsorted", () => {
+            const parsed = createRouteSchema.safeParse({
+                name: "City Loop",
+                stops: [
+                    { stopId: stop3, order: 3, distanceFromStart: 40 },
+                    { stopId: stop1, order: 1, distanceFromStart: 0 },
+                    { stopId: stop2, order: 2, distanceFromStart: 40 },
+                ],
+            });
+
+            expect(parsed.success).toBe(true);
+        });
+
+        it("should reject duplicate stop order values on create and update", () => {
+            const payload = {
+                name: "Duplicate Order Route",
+                stops: [
+                    { stopId: stop1, order: 1, distanceFromStart: 0 },
+                    { stopId: stop2, order: 1, distanceFromStart: 20 },
+                ],
+            };
+
+            const createResult = createRouteSchema.safeParse(payload);
+            const updateResult = updateRouteSchema.safeParse({ stops: payload.stops });
+
+            expect(createResult.success).toBe(false);
+            expect(updateResult.success).toBe(false);
+            if (!createResult.success) {
+                expect(createResult.error.issues[0]?.message).toContain("Duplicate stop order 1");
+            }
+        });
+
+        it("should reject decreasing distanceFromStart when sorted by order", () => {
+            const result = updateRouteSchema.safeParse({
+                stops: [
+                    { stopId: stop2, order: 2, distanceFromStart: 15 },
+                    { stopId: stop1, order: 1, distanceFromStart: 30 },
+                    { stopId: stop3, order: 3, distanceFromStart: 45 },
+                ],
+            });
+
+            expect(result.success).toBe(false);
+            if (!result.success) {
+                expect(result.error.issues[0]?.path).toEqual(["stops", 0, "distanceFromStart"]);
+                expect(result.error.issues[0]?.message).toContain("must be >=");
+            }
+        });
+    });
+
+    describe("TripRepository.findTripsByBusId, TripService AppError(404), and BookingService.findMyBookings", () => {
+        it("should fetch all active trips ascending and cap COMPLETED trips to 25 descending", async () => {
+            const capturedCalls: any[] = [];
+            const activeTrip = { id: "trip-active-1", status: "IN_PROGRESS" };
+            const completedTrip = { id: "trip-completed-1", status: "COMPLETED" };
+
+            const repo = new TripRepository({
+                trip: {
+                    findMany: async (args: any) => {
+                        capturedCalls.push(args);
+                        return args.where.status === "COMPLETED" ? [completedTrip] : [activeTrip];
+                    },
+                },
+            } as any);
+
+            const results = await repo.findTripsByBusId("bus-1");
+
+            expect(results).toEqual([activeTrip, completedTrip] as any);
+            expect(capturedCalls).toHaveLength(2);
+            expect(capturedCalls[0]).toEqual({
+                where: {
+                    busId: "bus-1",
+                    status: {
+                        in: ["SCHEDULED", "BOARDING", "IN_PROGRESS"],
+                    },
+                },
+                include: {
+                    bus: true,
+                    route: {
+                        include: {
+                            stops: {
+                                include: { stop: true },
+                                orderBy: { order: "asc" },
+                            },
+                        },
+                    },
+                },
+                orderBy: { departureTime: "asc" },
+            });
+            expect(capturedCalls[1]).toEqual({
+                where: {
+                    busId: "bus-1",
+                    status: "COMPLETED",
+                },
+                include: capturedCalls[0].include,
+                orderBy: { departureTime: "desc" },
+                take: 25,
+            });
+        });
+
+        it("should throw AppError(404) in tripService.findById and tripService.getManifest", async () => {
+            spies.push(
+                spyOn(tripRepository, "findById").mockResolvedValue(null),
+                spyOn(tripRepository, "findManifestById").mockResolvedValue(null)
+            );
+
+            await expect(tripService.findById("missing")).rejects.toMatchObject({
+                name: "AppError",
+                statusCode: 404,
+                message: "Trip not found",
+            });
+            try {
+                await tripService.getManifest("missing");
+                throw new Error("Expected AppError");
+            } catch (err) {
+                expect(err).toBeInstanceOf(AppError);
+                expect((err as AppError).statusCode).toBe(404);
+                expect((err as AppError).message).toBe("Trip not found");
+            }
+        });
+
+        it("should not invoke cleanupExpiredReservations during bookingService.findMyBookings", async () => {
+            const cleanupSpy = spyOn(bookingService, "cleanupExpiredReservations").mockResolvedValue({
+                releasedCount: 0,
+                tripIds: [],
+                seatIds: [],
+            } as any);
+            const repoSpy = spyOn(BookingRepository.prototype, "findMyBookings").mockResolvedValue([]);
+            spies.push(cleanupSpy, repoSpy);
+
+            const result = await bookingService.findMyBookings("passenger-1");
+            expect(result).toEqual([]);
+            expect(cleanupSpy).not.toHaveBeenCalled();
+            expect(repoSpy).toHaveBeenCalledWith("passenger-1");
         });
     });
 });
