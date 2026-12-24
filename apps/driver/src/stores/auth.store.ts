@@ -1,7 +1,12 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { queryClient } from "@/lib/query-client"
-import { PENDING_STATUSES_STORAGE_KEY } from "@/hooks/use-driver-socket"
+import {
+  ACTIVE_TRIP_STORAGE_KEY,
+  BOARDED_STORAGE_KEY,
+  PENDING_STATUSES_STORAGE_KEY,
+} from "@/lib/storage-keys"
+import { useCockpitStore } from "@/stores/cockpit.store"
 
 interface User {
   id: string
@@ -24,11 +29,18 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       setAuth: (token, user) => set({ token, user }),
       logout: () => {
-        try {
-          localStorage.removeItem(PENDING_STATUSES_STORAGE_KEY)
-        } catch {
-          // Ignore storage removal errors
+        for (const key of [
+          PENDING_STATUSES_STORAGE_KEY,
+          BOARDED_STORAGE_KEY,
+          ACTIVE_TRIP_STORAGE_KEY,
+        ]) {
+          try {
+            localStorage.removeItem(key)
+          } catch {
+            // Ignore storage removal errors
+          }
         }
+        useCockpitStore.getState().resetTripTelemetry(null, null)
         set({ token: null, user: null })
         queryClient.clear()
       },

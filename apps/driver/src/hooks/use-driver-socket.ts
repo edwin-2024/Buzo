@@ -2,12 +2,30 @@ import { useCallback, useEffect, useRef } from "react"
 import { io, type Socket } from "socket.io-client"
 import { api } from "@/lib/axios"
 import { getSocketUrl } from "@/lib/env"
+import { PENDING_STATUSES_STORAGE_KEY } from "@/lib/storage-keys"
 import { useCockpitStore } from "@/stores/cockpit.store"
 import type { LocationPayload, TripItem, TripStatusPatch } from "@/types/driver"
 
-export const PENDING_STATUSES_STORAGE_KEY = "buzo-driver-pending-statuses"
 const STATUS_RETRY_BASE_MS = 2000
 const STATUS_RETRY_MAX_MS = 30000
+
+function getPermanentClientErrorStatus(err: unknown): number | null {
+  const status = (err as { response?: { status?: number } })?.response?.status
+  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return status
+  }
+  return null
+}
+
+function isSameLocationPayload(a: LocationPayload, b: LocationPayload): boolean {
+  return (
+    a.latitude === b.latitude &&
+    a.longitude === b.longitude &&
+    a.heading === b.heading &&
+    a.speed === b.speed &&
+    Boolean(a.forcePersist) === Boolean(b.forcePersist)
+  )
+}
 
 function loadPendingStatuses(): Map<string, TripStatusPatch> {
   const map = new Map<string, TripStatusPatch>()
@@ -56,6 +74,7 @@ interface UseDriverSocketParams {
   token: string | null
   activeTrip: TripItem | null
   onStatusPatchFlushed?: (patch: TripStatusPatch, remainingStatusCount: number) => void
+  onStatusPatchDropped?: (patch: TripStatusPatch, statusCode: number, message?: string) => void
 }
 
 export interface DriverSocketApi {
@@ -76,11 +95,13 @@ export function useDriverSocket({
   token,
   activeTrip,
   onStatusPatchFlushed,
+  onStatusPatchDropped,
 }: UseDriverSocketParams): DriverSocketApi {
   const socketRef = useRef<Socket | null>(null)
   const activeTripRef = useRef<TripItem | null>(activeTrip)
   const tokenRef = useRef<string | null>(token)
   const onStatusPatchFlushedRef = useRef(onStatusPatchFlushed)
+  const onStatusPatchDroppedRef = useRef(onStatusPatchDropped)
   const pendingLocationsRef = useRef<Map<string, LocationPayload>>(new Map())
   const pendingStatusesRef = useRef<Map<string, TripStatusPatch>>(new Map())
   const isFlushingRef = useRef(false)
@@ -97,6 +118,10 @@ export function useDriverSocket({
   useEffect(() => {
     onStatusPatchFlushedRef.current = onStatusPatchFlushed
   }, [onStatusPatchFlushed])
+
+  useEffect(() => {
+    onStatusPatchDroppedRef.current = onStatusPatchDropped
+  }, [onStatusPatchDropped])
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -158,14 +183,18 @@ export function useDriverSocket({
             }
           }
         } catch (err) {
-          const status = (err as { response?: { status?: number } })?.response?.status
-          const isPermanentClientError =
-            typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429
-          if (isPermanentClientError) {
+          const permanentStatus = getPermanentClientErrorStatus(err)
+          if (permanentStatus !== null) {
             const latest = pendingStatusesRef.current.get(tripId)
             if (latest === patch || (latest && latest.status === patch.status)) {
               pendingStatusesRef.current.delete(tripId)
               savePendingStatuses(pendingStatusesRef.current)
+              if (isMountedRef.current) {
+                const message = (
+                  err as { response?: { data?: { message?: string } } }
+                )?.response?.data?.message
+                onStatusPatchDroppedRef.current?.(patch, permanentStatus, message)
+              }
             }
           }
           // Transient failures stay in queue for next reconnect/backoff flush
@@ -184,17 +213,17 @@ export function useDriverSocket({
             forcePersist: Boolean(payload.forcePersist),
           })
           const latest = pendingLocationsRef.current.get(busId)
-          if (
-            latest &&
-            latest.latitude === payload.latitude &&
-            latest.longitude === payload.longitude &&
-            latest.speed === payload.speed &&
-            Boolean(latest.forcePersist) === Boolean(payload.forcePersist)
-          ) {
+          if (latest && isSameLocationPayload(latest, payload)) {
             pendingLocationsRef.current.delete(busId)
           }
-        } catch {
-          // Keep latest location for next reconnect flush
+        } catch (err) {
+          if (getPermanentClientErrorStatus(err) !== null) {
+            const latest = pendingLocationsRef.current.get(busId)
+            if (latest && isSameLocationPayload(latest, payload)) {
+              pendingLocationsRef.current.delete(busId)
+            }
+          }
+          // Keep latest location for next reconnect flush on transient failures
         }
       }
     } finally {
@@ -232,6 +261,9 @@ export function useDriverSocket({
 
       if (connected && socket) {
         socket.emit("busLocationUpdate", payload)
+        if (pendingLocationsRef.current.delete(payload.busId)) {
+          updateQueuedCount()
+        }
         return
       }
 

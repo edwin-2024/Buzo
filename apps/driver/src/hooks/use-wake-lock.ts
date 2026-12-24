@@ -11,10 +11,12 @@ export function useWakeLock(enabled: boolean): void {
     if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return
 
     let sentinel: WakeLockSentinel | null = null
+    let inFlight = false
     let cancelled = false
 
     const requestLock = async () => {
-      if (cancelled || document.visibilityState !== "visible") return
+      if (cancelled || inFlight || sentinel || document.visibilityState !== "visible") return
+      inFlight = true
       try {
         const nextSentinel = await navigator.wakeLock.request("screen")
         if (cancelled || document.visibilityState !== "visible") {
@@ -31,11 +33,13 @@ export function useWakeLock(enabled: boolean): void {
         })
       } catch {
         // Browser denied or device is in battery saver mode — fail silently
+      } finally {
+        inFlight = false
       }
     }
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible" && !sentinel) {
+      if (document.visibilityState === "visible" && !sentinel && !inFlight) {
         void requestLock()
       }
     }

@@ -89,6 +89,8 @@ export function DashboardPage() {
   const [manifestCounts, setManifestCounts] = useState<Record<string, number>>({})
 
   const hasRestoredTripRef = useRef(false)
+  const startAttemptIdRef = useRef(0)
+  const queuedAlertTripIdRef = useRef<string | null>(null)
   const activeTripRef = useRef<TripItem | null>(activeTrip)
   useEffect(() => {
     activeTripRef.current = activeTrip
@@ -121,7 +123,8 @@ export function DashboardPage() {
       queryClient.setQueryData<TripItem[]>(["my-trips"], (old) =>
         old ? old.map((t) => (t.id === patch.tripId ? { ...t, status: patch.status } : t)) : old
       )
-      if (remainingStatusCount === 0) {
+      if (remainingStatusCount === 0 || queuedAlertTripIdRef.current === patch.tripId) {
+        queuedAlertTripIdRef.current = null
         setActionAlert((prev) =>
           prev && prev.includes("queued to retry") ? null : prev
         )
@@ -133,10 +136,34 @@ export function DashboardPage() {
     [queryClient]
   )
 
+  const handleStatusPatchDropped = useCallback(
+    (patch: TripStatusPatch, statusCode: number, message?: string) => {
+      const detail = message?.trim() || `HTTP ${statusCode}`
+      const isMatchingQueuedTrip = queuedAlertTripIdRef.current === patch.tripId
+      if (isMatchingQueuedTrip) {
+        queuedAlertTripIdRef.current = null
+      }
+      setActionAlert((prev) => {
+        if (isMatchingQueuedTrip) {
+          return `Server permanently rejected trip status update (${patch.status}): ${detail}. Please update trip status manually or contact dispatch.`
+        }
+        if (!prev) {
+          return `Server permanently rejected a queued trip status update (${patch.status}): ${detail}. Please update trip status manually or contact dispatch.`
+        }
+        return prev
+      })
+      useCockpitStore
+        .getState()
+        .announce(`Trip status update (${patch.status}) was permanently rejected by server (${detail}).`)
+    },
+    []
+  )
+
   const socketApi = useDriverSocket({
     token,
     activeTrip,
     onStatusPatchFlushed: handleStatusPatchFlushed,
+    onStatusPatchDropped: handleStatusPatchDropped,
   })
 
   const clearWatchersRef = useRef<() => void>(() => {})
@@ -144,6 +171,8 @@ export function DashboardPage() {
 
   const concludeTrip = useCallback(
     async (trip: TripItem) => {
+      startAttemptIdRef.current += 1
+      activeTripRef.current = null
       setIsConcluding(true)
       clearWatchersRef.current()
 
@@ -161,6 +190,7 @@ export function DashboardPage() {
 
       try {
         await api.patch(`/trips/${trip.id}`, { status: "COMPLETED" })
+        queuedAlertTripIdRef.current = null
         setActionAlert(null)
         queryClient.setQueryData<TripItem[]>(["my-trips"], (old) =>
           old ? old.map((t) => (t.id === trip.id ? { ...t, status: "COMPLETED" } : t)) : old
@@ -168,6 +198,7 @@ export function DashboardPage() {
         store.announce(`Trip ${trip.route.name} completed and coach released.`)
       } catch {
         socketApi.queueStatusPatch({ tripId: trip.id, status: "COMPLETED" })
+        queuedAlertTripIdRef.current = trip.id
         setActionAlert(
           "Telemetry stopped, but server failed to mark trip completed. The status update is queued to retry automatically when connection recovers."
         )
@@ -243,10 +274,15 @@ export function DashboardPage() {
 
   const handleStartTrip = useCallback(
     (trip: TripItem) => {
+      startAttemptIdRef.current += 1
+      const attemptId = startAttemptIdRef.current
+
       clearWatchersRef.current()
+      queuedAlertTripIdRef.current = null
       setActionAlert(null)
 
       const previousStatus = trip.status
+      const nextActiveTrip: TripItem = { ...trip, status: "IN_PROGRESS" }
       const store = useCockpitStore.getState()
       const { initialPos, initialRemainingKm } = getInitialTripTelemetry(
         trip,
@@ -258,7 +294,8 @@ export function DashboardPage() {
       store.resetTripTelemetry(initialPos, initialRemainingKm)
       setCockpitTab("navigation")
       saveActiveTripId(trip.id)
-      setActiveTrip({ ...trip, status: "IN_PROGRESS" })
+      activeTripRef.current = nextActiveTrip
+      setActiveTrip(nextActiveTrip)
       setMapFitCount((c) => c + 1)
       store.announce(`Started trip ${trip.route.name}.`)
 
@@ -270,6 +307,13 @@ export function DashboardPage() {
           )
         })
         .catch((err: unknown) => {
+          if (
+            startAttemptIdRef.current !== attemptId ||
+            activeTripRef.current?.id !== trip.id
+          ) {
+            return
+          }
+
           const message =
             (err as { response?: { data?: { message?: string } }; message?: string })?.response
               ?.data?.message ||
@@ -281,7 +325,9 @@ export function DashboardPage() {
           resetSimProgressRef.current(null)
           saveActiveTripId(null)
           useCockpitStore.getState().resetTripTelemetry(null, null)
+          activeTripRef.current = null
           setActiveTrip(null)
+          queuedAlertTripIdRef.current = null
           setActionAlert(
             `Failed to launch ${trip.route.name} (${previousStatus}): ${message}`
           )
@@ -294,6 +340,8 @@ export function DashboardPage() {
   )
 
   const handleLogout = useCallback(() => {
+    startAttemptIdRef.current += 1
+    activeTripRef.current = null
     clearWatchersRef.current()
     resetSimProgressRef.current(null)
     saveActiveTripId(null)
@@ -417,7 +465,10 @@ export function DashboardPage() {
             </div>
             <button
               type="button"
-              onClick={() => setActionAlert(null)}
+              onClick={() => {
+                queuedAlertTripIdRef.current = null
+                setActionAlert(null)
+              }}
               aria-label="Dismiss alert"
               className="h-10 w-10 -m-1.5 flex items-center justify-center rounded-xl hover:bg-destructive/15 text-destructive-ink shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
             >

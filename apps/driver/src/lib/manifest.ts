@@ -1,7 +1,5 @@
+import { ACTIVE_TRIP_STORAGE_KEY, BOARDED_STORAGE_KEY } from "@/lib/storage-keys"
 import type { ManifestData, ManifestPassenger } from "@/types/driver"
-
-export const BOARDED_STORAGE_KEY = "buzo-driver-boarded-v1"
-export const ACTIVE_TRIP_STORAGE_KEY = "buzo-driver-active-trip-id-v1"
 
 export function normalizeManifestResponse(raw: unknown, fallbackTripId: string): ManifestData {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
