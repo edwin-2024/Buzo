@@ -4,6 +4,7 @@ import app from "../src/app";
 import { prisma, SeatStatus } from "@buzo/db";
 import { bookingService } from "../src/services/booking.service";
 import { bookingRepository } from "../src/repositories/booking.repository";
+import { AppError } from "../src/middleware/error.middleware";
 import { signToken } from "../src/lib/jwt";
 import * as socketModule from "../src/realtime/socket";
 import { RESERVATION_HOLD_MS } from "../src/config/reservation.config";
@@ -125,9 +126,13 @@ describe("Payment & Checkout Flow Suite", () => {
           },
           updateMany: async (args: any) => {
             const targetIds = args.where.id.in;
+            const requiredStatus = args.where.paymentStatus;
             let count = 0;
             for (const b of dbBookings) {
-              if (targetIds.includes(b.id)) {
+              if (
+                targetIds.includes(b.id) &&
+                (!requiredStatus || b.paymentStatus === requiredStatus)
+              ) {
                 b.paymentStatus = args.data.paymentStatus;
                 count++;
               }
@@ -173,6 +178,61 @@ describe("Payment & Checkout Flow Suite", () => {
       } finally {
         prisma.$transaction = originalTransaction;
         broadcastSpy.mockRestore();
+      }
+    });
+
+    it("Database Layer: confirmPayment throws AppError(409) and does not mark seats BOOKED when concurrent expiry/cancel modifies booking", async () => {
+      const dbSeats: DbTestSeat[] = [
+        { id: seatId, tripId, seatNumber: 5, status: SeatStatus.RESERVED },
+      ];
+      let seatUpdateCalled = false;
+      let capturedWhere: any = null;
+
+      const txMock = {
+        booking: {
+          findMany: async () => [
+            {
+              id: "booking-race-1",
+              passengerId,
+              tripId,
+              seatId,
+              paymentStatus: "PENDING",
+              createdAt: new Date(Date.now() - 2 * 60 * 1000),
+              seat: dbSeats[0],
+            },
+          ],
+          updateMany: async (args: any) => {
+            capturedWhere = args.where;
+            return { count: 0 };
+          },
+          deleteMany: async () => ({ count: 0 }),
+        },
+        seat: {
+          updateMany: async () => {
+            seatUpdateCalled = true;
+            return { count: 0 };
+          },
+        },
+      };
+
+      const originalTransaction = prisma.$transaction;
+      prisma.$transaction = (async (cb: any) => cb(txMock)) as any;
+
+      try {
+        await expect(
+          bookingService.confirmPayment(passengerId, tripId),
+        ).rejects.toMatchObject({
+          name: "AppError",
+          statusCode: 409,
+        });
+        expect(capturedWhere).toEqual({
+          id: { in: ["booking-race-1"] },
+          paymentStatus: "PENDING",
+        });
+        expect(seatUpdateCalled).toBe(false);
+        expect(dbSeats[0]?.status).toBe(SeatStatus.RESERVED);
+      } finally {
+        prisma.$transaction = originalTransaction;
       }
     });
   });

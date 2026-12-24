@@ -1,4 +1,8 @@
-import { tripRepository } from "../repositories/trip.repository";
+import {
+    tripRepository,
+    CUID_REGEX,
+    isValidTzOffsetMinutes,
+} from "../repositories/trip.repository";
 import { busRepository } from "../repositories/bus.repository";
 import { routeRepository } from "../repositories/route.repository";
 import { SeatStatus } from "@buzo/db";
@@ -9,6 +13,7 @@ import type {
 } from "../validation/trip.schema";
 import { seatRepository } from "../repositories/seat.repository";
 import { stopRepository } from "../repositories/stop.repository";
+import { AppError } from "../middleware/error.middleware";
 
 export class TripService {
     async findAll() {
@@ -18,7 +23,7 @@ export class TripService {
     async findById(id: string) {
         const trip = await tripRepository.findById(id);
 
-        if (!trip) throw new Error("Trip not found");
+        if (!trip) throw new AppError(404, "Trip not found");
 
         return trip;
     }
@@ -85,8 +90,12 @@ export class TripService {
      * Returns YYYY-MM-DD or undefined if unparseable.
      */
     private normalizeDate(date: string): string | undefined {
-        const lower = date.trim().toLowerCase();
+        const trimmed = date.trim();
+        if (!trimmed) {
+            return undefined;
+        }
 
+        const lower = trimmed.toLowerCase();
         const now = new Date();
 
         if (lower === "today") {
@@ -94,17 +103,48 @@ export class TripService {
         }
         if (lower === "tomorrow") {
             const d = new Date(now);
-            d.setDate(d.getDate() + 1);
+            d.setUTCDate(d.getUTCDate() + 1);
             return d.toISOString().split("T")[0];
         }
         if (lower === "day after tomorrow") {
             const d = new Date(now);
-            d.setDate(d.getDate() + 2);
+            d.setUTCDate(d.getUTCDate() + 2);
             return d.toISOString().split("T")[0];
         }
 
+        const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+        if (isoDateMatch) {
+            const y = Number(isoDateMatch[1]);
+            const m = Number(isoDateMatch[2]);
+            const d = Number(isoDateMatch[3]);
+            const check = new Date(Date.UTC(y, m - 1, d));
+            if (
+                check.getUTCFullYear() === y &&
+                check.getUTCMonth() === m - 1 &&
+                check.getUTCDate() === d
+            ) {
+                return trimmed;
+            }
+            return undefined;
+        }
+
+        const isoDatePrefixMatch = /^(\d{4})-(\d{2})-(\d{2})T/.exec(trimmed);
+        if (isoDatePrefixMatch) {
+            const y = Number(isoDatePrefixMatch[1]);
+            const m = Number(isoDatePrefixMatch[2]);
+            const d = Number(isoDatePrefixMatch[3]);
+            const check = new Date(Date.UTC(y, m - 1, d));
+            if (
+                check.getUTCFullYear() !== y ||
+                check.getUTCMonth() !== m - 1 ||
+                check.getUTCDate() !== d
+            ) {
+                return undefined;
+            }
+        }
+
         // Try to parse as a date string
-        const parsed = new Date(date);
+        const parsed = new Date(trimmed);
         if (!isNaN(parsed.getTime())) {
             return parsed.toISOString().split("T")[0];
         }
@@ -180,46 +220,124 @@ export class TripService {
         return this.levenshteinDistance(cleanA, cleanB) <= 3;
     }
 
+    private getDateWindow(
+        isoDate: string,
+        tzOffsetMinutes?: number
+    ): { start: Date; end: Date } | undefined {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+        if (!match) return undefined;
+
+        const y = Number(match[1]);
+        const m = Number(match[2]);
+        const d = Number(match[3]);
+        const offsetMs = isValidTzOffsetMinutes(tzOffsetMinutes)
+            ? tzOffsetMinutes * 60_000
+            : 0;
+
+        return {
+            start: new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0) + offsetMs),
+            end: new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999) + offsetMs),
+        };
+    }
+
     async searchTrips(
         origin?: string,
         destination?: string,
-        date?: string
+        date?: string,
+        tzOffsetMinutes?: number
     ) {
-        if (!origin || !destination) {
+        const cleanOrigin = origin?.trim() || undefined;
+        const cleanDestination = destination?.trim() || undefined;
+        const cleanDate = date?.trim() || undefined;
+
+        if (!cleanOrigin && !cleanDestination && !cleanDate) {
+            return this.findAll();
+        }
+
+        const normalizedDate = cleanDate
+            ? this.normalizeDate(cleanDate)
+            : undefined;
+        if (cleanDate && !normalizedDate) {
             return [];
         }
 
-        const normalizedDate = date ? this.normalizeDate(date) : undefined;
+        const dateWindow = normalizedDate
+            ? this.getDateWindow(normalizedDate, tzOffsetMinutes)
+            : undefined;
 
         // Step 1: Indexed, relation-filtered query pushed to PostgreSQL
-        let candidateTrips = await tripRepository.searchTrips(
-            origin,
-            destination,
-            normalizedDate
-        );
+        let candidateTrips =
+            tzOffsetMinutes !== undefined
+                ? await tripRepository.searchTrips(
+                      cleanOrigin,
+                      cleanDestination,
+                      normalizedDate,
+                      tzOffsetMinutes
+                  )
+                : await tripRepository.searchTrips(
+                      cleanOrigin,
+                      cleanDestination,
+                      normalizedDate
+                  );
 
-        const filterStopOrder = (trips: typeof candidateTrips, orig: string, dest: string) => {
-            const cleanOrig = this.cleanStopName(orig);
-            const cleanDest = this.cleanStopName(dest);
+        const filterStopOrder = (
+            trips: typeof candidateTrips,
+            orig?: string,
+            dest?: string
+        ) => {
+            const trimmedOrig = orig?.trim() || "";
+            const trimmedDest = dest?.trim() || "";
+            const isOrigCuid = trimmedOrig ? CUID_REGEX.test(trimmedOrig) : false;
+            const isDestCuid = trimmedDest ? CUID_REGEX.test(trimmedDest) : false;
+            const cleanOrig = trimmedOrig ? this.cleanStopName(trimmedOrig) : "";
+            const cleanDest = trimmedDest ? this.cleanStopName(trimmedDest) : "";
 
             return trips.filter((trip) => {
-                const originIndex = trip.route.stops.findIndex((s) => {
-                    const stopName = this.cleanStopName(s.stop.name);
-                    return stopName.includes(cleanOrig) || cleanOrig.includes(stopName);
-                });
+                let originIndex = -1;
+                let destinationIndex = -1;
 
-                const destinationIndex = trip.route.stops.findIndex((s) => {
-                    const stopName = this.cleanStopName(s.stop.name);
-                    return stopName.includes(cleanDest) || cleanDest.includes(stopName);
-                });
+                if (trimmedOrig) {
+                    originIndex = trip.route.stops.findIndex((s) => {
+                        if (isOrigCuid) {
+                            return s.stopId === trimmedOrig;
+                        }
+                        const stopName = this.cleanStopName(s.stop.name);
+                        return (
+                            Boolean(cleanOrig) &&
+                            (stopName.includes(cleanOrig) || cleanOrig.includes(stopName))
+                        );
+                    });
+                    if (originIndex === -1) {
+                        return false;
+                    }
+                }
 
-                if (originIndex === -1 || destinationIndex === -1 || originIndex >= destinationIndex) {
+                if (trimmedDest) {
+                    destinationIndex = trip.route.stops.findIndex((s) => {
+                        if (isDestCuid) {
+                            return s.stopId === trimmedDest;
+                        }
+                        const stopName = this.cleanStopName(s.stop.name);
+                        return (
+                            Boolean(cleanDest) &&
+                            (stopName.includes(cleanDest) || cleanDest.includes(stopName))
+                        );
+                    });
+                    if (destinationIndex === -1) {
+                        return false;
+                    }
+                }
+
+                if (trimmedOrig && trimmedDest && originIndex >= destinationIndex) {
                     return false;
                 }
 
-                if (normalizedDate) {
-                    const tripDate = trip.departureTime.toISOString().split('T')[0];
-                    if (tripDate !== normalizedDate) {
+                if (dateWindow) {
+                    const time = trip.departureTime.getTime();
+                    if (
+                        time < dateWindow.start.getTime() ||
+                        time > dateWindow.end.getTime()
+                    ) {
                         return false;
                     }
                 }
@@ -228,23 +346,46 @@ export class TripService {
             });
         };
 
-        let matches = filterStopOrder(candidateTrips, origin, destination);
+        let matches = filterStopOrder(candidateTrips, cleanOrigin, cleanDestination);
         if (matches.length > 0) {
+            return matches;
+        }
+
+        const canFuzzyOrigin = Boolean(
+            cleanOrigin && !CUID_REGEX.test(cleanOrigin)
+        );
+        const canFuzzyDest = Boolean(
+            cleanDestination && !CUID_REGEX.test(cleanDestination)
+        );
+
+        if (!canFuzzyOrigin && !canFuzzyDest) {
             return matches;
         }
 
         // Step 2: Typo-tolerant fallback - resolve closest stop names from Stop table instead of scanning trips
         const allStops = await stopRepository.findAll();
         const candidateNames = allStops.map((s) => s.name);
-        const resolvedOrigin = this.findClosestStopName(origin, candidateNames) || origin;
-        const resolvedDest = this.findClosestStopName(destination, candidateNames) || destination;
+        const resolvedOrigin = canFuzzyOrigin
+            ? this.findClosestStopName(cleanOrigin!, candidateNames) || cleanOrigin
+            : cleanOrigin;
+        const resolvedDest = canFuzzyDest
+            ? this.findClosestStopName(cleanDestination!, candidateNames) || cleanDestination
+            : cleanDestination;
 
-        if (resolvedOrigin !== origin || resolvedDest !== destination) {
-            candidateTrips = await tripRepository.searchTrips(
-                resolvedOrigin,
-                resolvedDest,
-                normalizedDate
-            );
+        if (resolvedOrigin !== cleanOrigin || resolvedDest !== cleanDestination) {
+            candidateTrips =
+                tzOffsetMinutes !== undefined
+                    ? await tripRepository.searchTrips(
+                          resolvedOrigin,
+                          resolvedDest,
+                          normalizedDate,
+                          tzOffsetMinutes
+                      )
+                    : await tripRepository.searchTrips(
+                          resolvedOrigin,
+                          resolvedDest,
+                          normalizedDate
+                      );
             matches = filterStopOrder(candidateTrips, resolvedOrigin, resolvedDest);
         }
 
@@ -263,6 +404,50 @@ export class TripService {
 
     async findTripsByBusId(busId: string) {
         return tripRepository.findTripsByBusId(busId);
+    }
+
+    async getManifest(
+        id: string,
+        requester?: { userId: string; role: string }
+    ) {
+        const trip = await tripRepository.findManifestById(id);
+
+        if (!trip) {
+            throw new AppError(404, "Trip not found");
+        }
+
+        if (requester?.role === "DRIVER") {
+            const driver = await tripRepository.findDriverByUserId(requester.userId);
+            if (!driver || driver.assignedBusId !== trip.busId) {
+                throw new AppError(
+                    403,
+                    "Forbidden: You can only view the manifest for trips assigned to your bus"
+                );
+            }
+        }
+
+        const passengers = trip.bookings
+            .filter(
+                (booking) =>
+                    booking.paymentStatus === "PAID" ||
+                    booking.paymentStatus === "PENDING"
+            )
+            .map((booking) => ({
+                bookingId: booking.id,
+                seatNumber: booking.seat.seatNumber,
+                paymentStatus: booking.paymentStatus,
+                passengerName: booking.passenger.name,
+                passengerEmail: booking.passenger.email,
+            }))
+            .sort((a, b) => a.seatNumber - b.seatNumber);
+
+        return {
+            tripId: trip.id,
+            routeName: trip.route.name,
+            busNumber: trip.bus.number,
+            capacity: trip.bus.capacity,
+            passengers,
+        };
     }
 }
 

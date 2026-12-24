@@ -14,6 +14,15 @@ export class BookingService {
     }
 
     async findMyBookings(passengerId: string) {
+        const expiredResult =
+            await bookingRepository.releaseExpiredReservationsForPassenger(passengerId);
+
+        if (expiredResult.releasedCount > 0) {
+            for (const [tripId, seatIds] of expiredResult.tripSeatMap) {
+                broadcastSeatUpdate(tripId, seatIds, SeatStatus.AVAILABLE);
+            }
+        }
+
         return bookingRepository.findMyBookings(passengerId);
     }
 

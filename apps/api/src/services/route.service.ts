@@ -1,5 +1,6 @@
 import { routeRepository } from "../repositories/route.repository";
 import { stopRepository } from "../repositories/stop.repository";
+import { AppError } from "../middleware/error.middleware";
 
 import {
     type CreateRouteInput,
@@ -15,10 +16,25 @@ export class RouteService {
         const route = await routeRepository.findById(id);
 
         if (!route) {
-            throw new Error("Route not found");
+            throw new AppError(404, "Route not found");
         }
 
         return route;
+    }
+
+    private async validateStopsExist(stopsInput: { stopId: string }[]) {
+        const stopIds = stopsInput.map((stop) => stop.stopId);
+        const uniqueStopIds = Array.from(new Set(stopIds));
+
+        if (uniqueStopIds.length !== stopIds.length) {
+            throw new AppError(400, "Duplicate stop IDs are not allowed");
+        }
+
+        const stops = await stopRepository.findManyByIds(uniqueStopIds);
+
+        if (stops.length !== uniqueStopIds.length) {
+            throw new AppError(400, "One or more stops do not exist");
+        }
     }
 
     async create(input: CreateRouteInput) {
@@ -26,17 +42,11 @@ export class RouteService {
         const existingRoute = await routeRepository.findByName(input.name);
 
         if (existingRoute) {
-            throw new Error("Route already exists");
+            throw new AppError(409, "Route already exists");
         }
 
         // Validate all stop IDs
-        const stopIds = input.stops.map((stop) => stop.stopId);
-
-        const stops = await stopRepository.findManyByIds(stopIds);
-
-        if (stops.length !== stopIds.length) {
-            throw new Error("One or more stops do not exist");
-        }
+        await this.validateStopsExist(input.stops);
 
         // Create route
         return routeRepository.create({
@@ -60,22 +70,31 @@ export class RouteService {
         const route = await routeRepository.findById(id);
 
         if (!route) {
-            throw new Error("Route not found");
+            throw new AppError(404, "Route not found");
         }
 
-        if (input.name) {
+        if (input.name !== undefined) {
             const existingRoute = await routeRepository.findByName(
                 input.name
             );
 
             if (existingRoute && existingRoute.id !== id) {
-                throw new Error("Route already exists");
+                throw new AppError(409, "Route already exists");
             }
-
-            return routeRepository.update(id, input.name);
         }
 
-        return route;
+        if (input.stops !== undefined) {
+            await this.validateStopsExist(input.stops);
+        }
+
+        if (input.name === undefined && input.stops === undefined) {
+            return route;
+        }
+
+        return routeRepository.update(id, {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.stops !== undefined ? { stops: input.stops } : {}),
+        });
     }
 
     async delete(id: string) {

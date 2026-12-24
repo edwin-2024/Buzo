@@ -1,8 +1,24 @@
 import { prisma, Prisma } from "@buzo/db";
 
+export const CUID_REGEX = /^c[a-z0-9]{19,}$/;
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isValidTzOffsetMinutes(
+    tzOffsetMinutes?: number
+): tzOffsetMinutes is number {
+    return (
+        typeof tzOffsetMinutes === "number" &&
+        Number.isInteger(tzOffsetMinutes) &&
+        tzOffsetMinutes >= -840 &&
+        tzOffsetMinutes <= 840
+    );
+}
+
 export class TripRepository {
+    constructor(private readonly db: typeof prisma = prisma) {}
+
     async findAll() {
-        return prisma.trip.findMany({
+        return this.db.trip.findMany({
             include: {
                 bus: true,
                 route: {
@@ -32,7 +48,7 @@ export class TripRepository {
     }
 
     async findById(id: string) {
-        return prisma.trip.findUnique({
+        return this.db.trip.findUnique({
             where: { id },
             include: {
                 bus: true,
@@ -48,18 +64,59 @@ export class TripRepository {
         });
     }
 
-    private createStopRelationFilter(stopName: string): Prisma.TripWhereInput {
-        return {
-            route: {
-                stops: {
-                    some: {
-                        stop: {
-                            name: {
-                                contains: stopName.trim(),
-                                mode: "insensitive",
+    async findManifestById(id: string) {
+        return this.db.trip.findUnique({
+            where: { id },
+            include: {
+                bus: true,
+                route: true,
+                bookings: {
+                    where: {
+                        paymentStatus: {
+                            in: ["PAID", "PENDING"],
+                        },
+                    },
+                    include: {
+                        seat: {
+                            select: {
+                                seatNumber: true,
+                            },
+                        },
+                        passenger: {
+                            select: {
+                                id: true,
+                                name: true,
+                                email: true,
                             },
                         },
                     },
+                    orderBy: {
+                        seat: {
+                            seatNumber: "asc",
+                        },
+                    },
+                },
+            },
+        });
+    }
+
+    private createStopRelationFilter(stopQuery: string): Prisma.TripWhereInput {
+        const trimmed = stopQuery.trim();
+        const isCuid = CUID_REGEX.test(trimmed);
+
+        return {
+            route: {
+                stops: {
+                    some: isCuid
+                        ? { stopId: trimmed }
+                        : {
+                              stop: {
+                                  name: {
+                                      contains: trimmed,
+                                      mode: "insensitive",
+                                  },
+                              },
+                          },
                 },
             },
         };
@@ -68,19 +125,42 @@ export class TripRepository {
     buildSearchWhere(
         origin?: string,
         destination?: string,
-        date?: string
+        date?: string,
+        tzOffsetMinutes?: number
     ): Prisma.TripWhereInput {
         const whereClause: Prisma.TripWhereInput = {};
 
         if (date) {
-            const dateStr = date.includes("T") ? date.split("T")[0] : date;
-            const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
-            const endOfDay = new Date(`${dateStr}T23:59:59.999Z`);
-            if (!isNaN(startOfDay.getTime()) && !isNaN(endOfDay.getTime())) {
-                whereClause.departureTime = {
-                    gte: startOfDay,
-                    lte: endOfDay,
-                };
+            const trimmedDate = date.trim();
+            const dateStr = trimmedDate.includes("T")
+                ? trimmedDate.split("T")[0]
+                : trimmedDate;
+            if (dateStr && ISO_DATE_REGEX.test(dateStr)) {
+                const [yStr, mStr, dStr] = dateStr.split("-");
+                const y = Number(yStr);
+                const m = Number(mStr);
+                const d = Number(dStr);
+                const checkDate = new Date(Date.UTC(y, m - 1, d));
+                const isRealCalendarDate =
+                    checkDate.getUTCFullYear() === y &&
+                    checkDate.getUTCMonth() === m - 1 &&
+                    checkDate.getUTCDate() === d;
+
+                if (isRealCalendarDate) {
+                    const offsetMs = isValidTzOffsetMinutes(tzOffsetMinutes)
+                        ? tzOffsetMinutes * 60_000
+                        : 0;
+                    const startOfDay = new Date(
+                        Date.UTC(y, m - 1, d, 0, 0, 0, 0) + offsetMs
+                    );
+                    const endOfDay = new Date(
+                        Date.UTC(y, m - 1, d, 23, 59, 59, 999) + offsetMs
+                    );
+                    whereClause.departureTime = {
+                        gte: startOfDay,
+                        lte: endOfDay,
+                    };
+                }
             }
         }
 
@@ -104,11 +184,17 @@ export class TripRepository {
     async searchTrips(
         origin?: string,
         destination?: string,
-        date?: string
+        date?: string,
+        tzOffsetMinutes?: number
     ) {
-        const where = this.buildSearchWhere(origin, destination, date);
+        const where = this.buildSearchWhere(
+            origin,
+            destination,
+            date,
+            tzOffsetMinutes
+        );
 
-        return prisma.trip.findMany({
+        return this.db.trip.findMany({
             where,
             include: {
                 bus: true,
@@ -124,6 +210,13 @@ export class TripRepository {
                         },
                     },
                 },
+                seats: {
+                    select: {
+                        id: true,
+                        seatNumber: true,
+                        status: true,
+                    },
+                },
             },
             orderBy: {
                 departureTime: "asc",
@@ -132,7 +225,7 @@ export class TripRepository {
     }
 
     async create(data: Prisma.TripCreateInput) {
-        return prisma.trip.create({
+        return this.db.trip.create({
             data,
             include: {
                 bus: true,
@@ -145,7 +238,7 @@ export class TripRepository {
         id: string,
         data: Prisma.TripUpdateInput
     ) {
-        return prisma.trip.update({
+        return this.db.trip.update({
             where: { id },
             data,
             include: {
@@ -156,37 +249,53 @@ export class TripRepository {
     }
 
     async delete(id: string) {
-        return prisma.trip.delete({
+        return this.db.trip.delete({
             where: { id },
         });
     }
 
     async findDriverByUserId(userId: string) {
-        return prisma.driver.findUnique({
+        return this.db.driver.findUnique({
             where: { userId }
         });
     }
 
-    async findTripsByBusId(busId: string) {
-        return prisma.trip.findMany({
-            where: {
-                busId,
-                status: {
-                    in: ["SCHEDULED", "BOARDING", "IN_PROGRESS"]
-                }
-            },
+    private readonly busTripInclude = {
+        bus: true,
+        route: {
             include: {
-                route: {
-                    include: {
-                        stops: {
-                            include: { stop: true },
-                            orderBy: { order: "asc" }
-                        }
-                    }
-                }
+                stops: {
+                    include: { stop: true },
+                    orderBy: { order: "asc" as const },
+                },
             },
-            orderBy: { departureTime: "asc" }
-        });
+        },
+    };
+
+    async findTripsByBusId(busId: string) {
+        const [activeTrips, recentCompletedTrips] = await Promise.all([
+            this.db.trip.findMany({
+                where: {
+                    busId,
+                    status: {
+                        in: ["SCHEDULED", "BOARDING", "IN_PROGRESS"],
+                    },
+                },
+                include: this.busTripInclude,
+                orderBy: { departureTime: "asc" },
+            }),
+            this.db.trip.findMany({
+                where: {
+                    busId,
+                    status: "COMPLETED",
+                },
+                include: this.busTripInclude,
+                orderBy: { departureTime: "desc" },
+                take: 25,
+            }),
+        ]);
+
+        return [...activeTrips, ...recentCompletedTrips];
     }
 }
 

@@ -10,8 +10,10 @@ const safeUserSelect = {
 };
 
 export class DriverRepository {
+    constructor(private readonly db: typeof prisma = prisma) {}
+
     async findAll() {
-        return prisma.driver.findMany({
+        return this.db.driver.findMany({
             include: {
                 user: { select: safeUserSelect },
                 assignedBus: true,
@@ -20,7 +22,7 @@ export class DriverRepository {
     }
 
     async findById(id: string) {
-        return prisma.driver.findUnique({
+        return this.db.driver.findUnique({
             where: { id },
             include: {
                 user: { select: safeUserSelect },
@@ -30,13 +32,13 @@ export class DriverRepository {
     }
 
     async findByUserId(userId: string) {
-        return prisma.driver.findUnique({
+        return this.db.driver.findUnique({
             where: { userId },
         });
     }
 
     async findByAssignedBusId(busId: string) {
-        return prisma.driver.findFirst({
+        return this.db.driver.findFirst({
             where: {
                 assignedBusId: busId,
             },
@@ -44,7 +46,7 @@ export class DriverRepository {
     }
 
     async create(data: Prisma.DriverCreateInput) {
-        return prisma.driver.create({
+        return this.db.driver.create({
             data,
             include: {
                 user: { select: safeUserSelect },
@@ -54,24 +56,51 @@ export class DriverRepository {
     }
 
     async assignBus(id: string, busId: string) {
-        return prisma.driver.update({
-            where: { id },
-            data: {
-                assignedBus: {
-                    connect: {
-                        id: busId,
+        return this.db.$transaction(async (tx) => {
+            const previousDrivers = await tx.driver.findMany({
+                where: {
+                    assignedBusId: busId,
+                    id: { not: id },
+                },
+                select: {
+                    userId: true,
+                },
+            });
+
+            await tx.driver.updateMany({
+                where: {
+                    assignedBusId: busId,
+                    id: { not: id },
+                },
+                data: {
+                    assignedBusId: null,
+                },
+            });
+
+            const driver = await tx.driver.update({
+                where: { id },
+                data: {
+                    assignedBus: {
+                        connect: {
+                            id: busId,
+                        },
                     },
                 },
-            },
-            include: {
-                user: { select: safeUserSelect },
-                assignedBus: true,
-            },
+                include: {
+                    user: { select: safeUserSelect },
+                    assignedBus: true,
+                },
+            });
+
+            return {
+                driver,
+                previousDriverUserIds: previousDrivers.map((d) => d.userId),
+            };
         });
     }
 
     async delete(id: string) {
-        return prisma.driver.delete({
+        return this.db.driver.delete({
             where: { id },
         });
     }

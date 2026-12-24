@@ -1,31 +1,31 @@
-import axios from "axios";
-import { useAuthStore } from "../stores/auth.store";
+import axios from "axios"
+import { useAuthStore } from "../stores/auth.store"
+import { API_BASE_URL } from "./env"
 
 export const api = axios.create({
-    baseURL: "/api",
-    headers: {
-        "Content-Type": "application/json",
-    },
-});
+  baseURL: API_BASE_URL,
+  headers: {
+    "Content-Type": "application/json",
+  },
+})
 
 api.interceptors.request.use(
-    (config) => {
-        const token = useAuthStore.getState().token;
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
-        }
-        return config;
-    },
-    (error) => Promise.reject(error)
-);
+  (config) => {
+    const token = useAuthStore.getState().token
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`
+    }
+    return config
+  },
+  (error) => Promise.reject(error)
+)
 
 api.interceptors.response.use(
-    (response) => response,
-    (error) => {
-        // Auto-logout on 401
-        if (error.response?.status === 401) {
-            useAuthStore.getState().logout();
-        }
-        return Promise.reject(error);
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      useAuthStore.getState().logout()
     }
-);
+    return Promise.reject(error)
+  }
+)

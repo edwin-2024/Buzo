@@ -1,20 +1,25 @@
-import axios from "axios";
+import axios from "axios"
+import { useAuthStore } from "../stores/auth.store"
+import { API_BASE_URL } from "./env"
 
 export const api = axios.create({
-    baseURL: "/api",
-});
+  baseURL: API_BASE_URL,
+})
 
 api.interceptors.request.use((config) => {
-    const state = localStorage.getItem("auth-storage");
-    if (state) {
-        try {
-            const { state: { token } } = JSON.parse(state);
-            if (token) {
-                config.headers.Authorization = `Bearer ${token}`;
-            }
-        } catch (e) {
-            console.error(e);
-        }
+  const token = useAuthStore.getState().token
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`
+  }
+  return config
+})
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      useAuthStore.getState().logout()
     }
-    return config;
-});
+    return Promise.reject(error)
+  }
+)

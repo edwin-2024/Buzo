@@ -1,35 +1,57 @@
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { createServer } from "http";
 import { Server as SocketIOServer } from "socket.io";
 import { io as Client, Socket as ClientSocket } from "socket.io-client";
 import { registerBusSocket } from "../src/realtime/bus.socket";
+import { socketAuthMiddleware } from "../src/realtime/socket";
+import { signToken } from "../src/lib/jwt";
+import { driverRepository } from "../src/repositories/driver.repository";
 
 describe("Real-time Driver Rest-Break Status (Job: 005-driver-break-status)", () => {
   let io: SocketIOServer;
   let server: any;
   let serverPort: number;
   let clientSocket: ClientSocket;
+  let assignedBusId: string | null;
+  let driverSpy: ReturnType<typeof spyOn>;
 
   beforeEach((done) => {
+    assignedBusId = null;
+    driverSpy = spyOn(driverRepository, "findByUserId").mockImplementation(
+      async (userId: string) =>
+        ({
+          id: "driver-rec-1",
+          userId,
+          assignedBusId,
+        }) as any
+    );
+
+    const driverToken = signToken({ userId: "driver-user-1", role: "DRIVER" });
+
     server = createServer();
     io = new SocketIOServer(server);
+    io.use(socketAuthMiddleware);
     registerBusSocket(io);
 
     server.listen(() => {
       serverPort = (server.address() as any).port;
-      clientSocket = Client(`http://localhost:${serverPort}`);
+      clientSocket = Client(`http://localhost:${serverPort}`, {
+        auth: { token: driverToken },
+      });
       clientSocket.on("connect", done);
     });
   });
 
   afterEach(() => {
-    io.close();
+    driverSpy.mockRestore();
     clientSocket.close();
+    io.close();
     server.close();
   });
 
   it("should broadcast bus:break to clients joined in the bus room", (done) => {
     const testBusId = "bus-202";
+    assignedBusId = testBusId;
 
     // Client joins the bus room
     clientSocket.emit("bus:join", testBusId);
@@ -58,6 +80,7 @@ describe("Real-time Driver Rest-Break Status (Job: 005-driver-break-status)", ()
 
   it("should broadcast resumption event when onBreak is false", (done) => {
     const testBusId = "bus-303";
+    assignedBusId = testBusId;
 
     clientSocket.emit("bus:join", testBusId);
 
@@ -79,6 +102,7 @@ describe("Real-time Driver Rest-Break Status (Job: 005-driver-break-status)", ()
 
   it("should reject break events missing busId or with non-boolean onBreak", (done) => {
     let receivedInvalidEvent = false;
+    assignedBusId = "bus-invalid";
 
     clientSocket.emit("bus:join", "bus-invalid");
 

@@ -8,6 +8,7 @@ const router = Router();
 
 router.get("/", tripController.getAll);
 router.get("/my-trips", authMiddleware, requireRole("DRIVER", "ADMIN"), tripController.getMyTrips);
+router.get("/:id/manifest", authMiddleware, requireRole("DRIVER", "ADMIN"), tripController.getManifest);
 router.get("/:id", tripController.getById);
 
 router.post("/", authMiddleware, requireRole("ADMIN"), tripController.create);

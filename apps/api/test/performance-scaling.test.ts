@@ -41,6 +41,46 @@ describe("Performance & Scaling Optimization Suite", () => {
             const andConditions = where.AND as any[];
             expect(andConditions.length).toBe(2);
         });
+
+        it("should trim whitespace-padded CUIDs and match by stopId", () => {
+            const cuid = "cmr256we00004lwuxdd4t3p87";
+            const where = tripRepository.buildSearchWhere(`  ${cuid}  `);
+
+            const andConditions = where.AND as any[];
+            expect(andConditions.length).toBe(1);
+            expect(andConditions[0]).toEqual({
+                route: {
+                    stops: {
+                        some: { stopId: cuid },
+                    },
+                },
+            });
+        });
+
+        it("should treat short strings starting with 'c' as stop names instead of CUIDs", () => {
+            const where = tripRepository.buildSearchWhere("chennai");
+            const andConditions = where.AND as any[];
+            expect(andConditions[0].route.stops.some.stop.name).toEqual({
+                contains: "chennai",
+                mode: "insensitive",
+            });
+        });
+
+        it("should compute IST (tzOffsetMinutes=-330) date boundaries accurately", () => {
+            const where = tripRepository.buildSearchWhere(
+                "Bangalore",
+                undefined,
+                "2026-11-15",
+                -330
+            );
+
+            expect((where.departureTime as any)?.gte).toEqual(
+                new Date("2026-11-14T18:30:00.000Z")
+            );
+            expect((where.departureTime as any)?.lte).toEqual(
+                new Date("2026-11-15T18:29:59.999Z")
+            );
+        });
     });
 
     describe("TripService.searchTrips (Sequence Ordering & Typo Fallback)", () => {
@@ -124,6 +164,124 @@ describe("Performance & Scaling Optimization Suite", () => {
 
             repoSpy.mockRestore();
             stopSpy.mockRestore();
+        });
+
+        it("should fall back to findAll when only whitespace origin is provided", async () => {
+            const findAllSpy = spyOn(tripRepository, "findAll").mockResolvedValue([mockTripForward] as any);
+            const searchSpy = spyOn(tripRepository, "searchTrips");
+
+            const results = await tripService.searchTrips("  ");
+
+            expect(findAllSpy).toHaveBeenCalledTimes(1);
+            expect(searchSpy).not.toHaveBeenCalled();
+            expect(results).toEqual([mockTripForward] as any);
+
+            findAllSpy.mockRestore();
+            searchSpy.mockRestore();
+        });
+
+        it("should return empty array for invalid or impossible dates without querying repository", async () => {
+            const searchSpy = spyOn(tripRepository, "searchTrips");
+            const findAllSpy = spyOn(tripRepository, "findAll");
+
+            expect(await tripService.searchTrips("Bangalore", "Salem", "not-a-date")).toEqual([]);
+            expect(await tripService.searchTrips(undefined, undefined, "2026-02-31")).toEqual([]);
+
+            expect(searchSpy).not.toHaveBeenCalled();
+            expect(findAllSpy).not.toHaveBeenCalled();
+
+            searchSpy.mockRestore();
+            findAllSpy.mockRestore();
+        });
+
+        it("should support whitespace-padded CUID search and skip Levenshtein fallback on no match", async () => {
+            const cuid = "cmr256we00004lwuxdd4t3p87";
+            const tripWithStopIds = {
+                id: "trip-cuid-1",
+                departureTime: new Date("2026-11-15T10:00:00.000Z"),
+                route: {
+                    stops: [
+                        { order: 1, stopId: cuid, stop: { name: "Bangalore Majestic" } },
+                        { order: 2, stopId: "cmr256we00005lwuxdd4t3p88", stop: { name: "Salem" } },
+                    ],
+                },
+            };
+
+            const repoSpy = spyOn(tripRepository, "searchTrips").mockResolvedValue([tripWithStopIds] as any);
+            const stopSpy = spyOn(stopRepository, "findAll").mockResolvedValue([]);
+
+            const found = await tripService.searchTrips(`  ${cuid}  `);
+            expect(found.length).toBe(1);
+            expect(found[0]?.id).toBe("trip-cuid-1");
+            expect(repoSpy).toHaveBeenCalledWith(cuid, undefined, undefined);
+
+            repoSpy.mockResolvedValueOnce([]);
+            const empty = await tripService.searchTrips(`  ${cuid}  `);
+            expect(empty).toEqual([]);
+            expect(stopSpy).not.toHaveBeenCalled();
+
+            repoSpy.mockRestore();
+            stopSpy.mockRestore();
+        });
+
+        it("should support single-param origin, destination, and date searches", async () => {
+            const repoSpy = spyOn(tripRepository, "searchTrips").mockResolvedValue([mockTripForward] as any);
+            const stopSpy = spyOn(stopRepository, "findAll").mockResolvedValue([]);
+
+            const byOrigin = await tripService.searchTrips("Bangalore");
+            expect(byOrigin).toHaveLength(1);
+
+            const byDest = await tripService.searchTrips(undefined, "Salem");
+            expect(byDest).toHaveLength(1);
+
+            const byDate = await tripService.searchTrips(undefined, undefined, "2026-11-15");
+            expect(byDate).toHaveLength(1);
+            expect(stopSpy).not.toHaveBeenCalled();
+
+            repoSpy.mockRestore();
+            stopSpy.mockRestore();
+        });
+
+        it("should apply tzOffsetMinutes=-330 (IST) window when filtering trip departure times", async () => {
+            const beforeIstStart = {
+                ...mockTripForward,
+                id: "before-ist",
+                departureTime: new Date("2026-11-14T18:29:59.999Z"),
+            };
+            const atIstStart = {
+                ...mockTripForward,
+                id: "at-ist-start",
+                departureTime: new Date("2026-11-14T18:30:00.000Z"),
+            };
+            const atIstEnd = {
+                ...mockTripForward,
+                id: "at-ist-end",
+                departureTime: new Date("2026-11-15T18:29:59.999Z"),
+            };
+            const afterIstEnd = {
+                ...mockTripForward,
+                id: "after-ist",
+                departureTime: new Date("2026-11-15T18:30:00.000Z"),
+            };
+
+            const repoSpy = spyOn(tripRepository, "searchTrips").mockResolvedValue([
+                beforeIstStart,
+                atIstStart,
+                atIstEnd,
+                afterIstEnd,
+            ] as any);
+
+            const results = await tripService.searchTrips(
+                "Bangalore",
+                "Salem",
+                "2026-11-15",
+                -330
+            );
+
+            expect(repoSpy).toHaveBeenCalledWith("Bangalore", "Salem", "2026-11-15", -330);
+            expect(results.map((t) => t.id)).toEqual(["at-ist-start", "at-ist-end"]);
+
+            repoSpy.mockRestore();
         });
     });
 
@@ -303,6 +461,49 @@ describe("Performance & Scaling Optimization Suite", () => {
             expect(jsonResult).toEqual([{ id: "trip-all-1" }]);
 
             findAllSpy.mockRestore();
+        });
+
+        it("should route single-param and whitespace queries to searchTrips and reject invalid tzOffsetMinutes", async () => {
+            const searchSpy = spyOn(tripService, "searchTrips").mockResolvedValue([]);
+
+            const res: any = {
+                status: (_code: number) => ({
+                    json: (_data: any) => {},
+                }),
+            };
+
+            await tripController.getAll({ query: { origin: "  " } } as any, res, (() => {}) as any);
+            expect(searchSpy).toHaveBeenCalledWith("  ", undefined, undefined);
+
+            await tripController.getAll(
+                { query: { destination: "Salem" } } as any,
+                res,
+                (() => {}) as any
+            );
+            expect(searchSpy).toHaveBeenCalledWith(undefined, "Salem", undefined);
+
+            await tripController.getAll(
+                { query: { date: "2026-11-15", tzOffsetMinutes: "-330" } } as any,
+                res,
+                (() => {}) as any
+            );
+            expect(searchSpy).toHaveBeenCalledWith(undefined, undefined, "2026-11-15", -330);
+
+            let capturedError: any = null;
+            for (const badOffset of ["abc", "841", "-841", "12.5"]) {
+                capturedError = null;
+                await tripController.getAll(
+                    { query: { date: "2026-11-15", tzOffsetMinutes: badOffset } } as any,
+                    res,
+                    ((err: any) => {
+                        capturedError = err;
+                    }) as any
+                );
+                expect(capturedError?.statusCode).toBe(400);
+                expect(capturedError?.message).toBe("Invalid tzOffsetMinutes");
+            }
+
+            searchSpy.mockRestore();
         });
     });
 });
