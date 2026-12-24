@@ -130,9 +130,9 @@ export function TripsPage() {
   const [formData, setFormData] = useState<TripFormState>(EMPTY_FORM)
   const [formError, setFormError] = useState<string | null>(null)
   const [tripToDelete, setTripToDelete] = useState<TripRecord | null>(null)
-  const [updatingStatusTripId, setUpdatingStatusTripId] = useState<
-    string | null
-  >(null)
+  const [updatingStatusTripIds, setUpdatingStatusTripIds] = useState<
+    Set<string>
+  >(() => new Set())
 
   const search = searchParams.get("q") ?? ""
   const rawStatus = searchParams.get("status")?.toUpperCase() ?? null
@@ -247,7 +247,11 @@ export function TripsPage() {
     mutationFn: ({ id, status }: { id: string; status: TripStatus }) =>
       tripsApi.update(id, { status }),
     onMutate: ({ id }) => {
-      setUpdatingStatusTripId(id)
+      setUpdatingStatusTripIds((prev) => {
+        const next = new Set(prev)
+        next.add(id)
+        return next
+      })
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["trips"] })
@@ -258,8 +262,13 @@ export function TripsPage() {
     onError: (error) => {
       toast.error(getApiErrorMessage(error, "Failed to update status"))
     },
-    onSettled: () => {
-      setUpdatingStatusTripId(null)
+    onSettled: (_, __, variables) => {
+      setUpdatingStatusTripIds((prev) => {
+        if (!prev.has(variables.id)) return prev
+        const next = new Set(prev)
+        next.delete(variables.id)
+        return next
+      })
     },
   })
 
@@ -522,6 +531,7 @@ export function TripsPage() {
                           )
                         : 0
                     const occupancyPct = Math.round(occupancyRatio * 100)
+                    const isUpdatingStatus = updatingStatusTripIds.has(trip.id)
 
                     return (
                       <TableRow
@@ -616,7 +626,7 @@ export function TripsPage() {
                           <select
                             aria-label={`Update dispatch status for ${trip.route?.name || "trip"}`}
                             value={trip.status}
-                            disabled={updatingStatusTripId === trip.id}
+                            disabled={isUpdatingStatus}
                             onChange={(e) => {
                               const nextStatus = e.target.value as TripStatus
                               if (nextStatus !== trip.status) {
@@ -629,8 +639,7 @@ export function TripsPage() {
                             className={cn(
                               "h-8 rounded-lg border px-2.5 text-xs font-semibold outline-none cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 [&>option]:bg-background [&>option]:text-foreground",
                               getStatusColor(trip.status),
-                              updatingStatusTripId === trip.id &&
-                                "opacity-60 cursor-wait"
+                              isUpdatingStatus && "opacity-60 cursor-wait"
                             )}
                           >
                             {TRIP_STATUSES.map((status) => (

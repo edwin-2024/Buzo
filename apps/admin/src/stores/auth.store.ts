@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { queryClient } from "@/lib/query-client"
+import { useFleetStore } from "@/stores/fleet.store"
 
 interface User {
   id: string
@@ -26,6 +27,7 @@ export const useAuthStore = create<AuthState>()(
       login: (user, token) => set({ user, token, isAuthenticated: true }),
       logout: () => {
         set({ user: null, token: null, isAuthenticated: false })
+        useFleetStore.getState().reset()
         queryClient.clear()
       },
     }),

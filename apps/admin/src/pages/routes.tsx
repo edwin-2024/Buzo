@@ -351,7 +351,7 @@ export function RoutesPage() {
     const [moved] = copy.splice(index, 1)
     copy.splice(target, 0, moved)
 
-    if (target === 0) {
+    if (index === 0 || target === 0) {
       copy[0] = { ...copy[0], distanceFromStart: "0", isManualDistance: false }
     }
 

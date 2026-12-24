@@ -98,6 +98,13 @@ export const useFleetStore = create<FleetState>()((set) => ({
     set((state) => {
       if (!incoming?.busId) return state
       const existing = state.liveLocations[incoming.busId]
+      // Do not overwrite a fresher location with an older or invalid-timestamp frame.
+      if (
+        existing &&
+        toTimestampMs(incoming.lastUpdated) < toTimestampMs(existing.lastUpdated)
+      ) {
+        return state
+      }
       return {
         liveLocations: {
           ...state.liveLocations,
@@ -125,6 +132,17 @@ export const useFleetStore = create<FleetState>()((set) => ({
         return { delayAlerts: nextDelays, dismissedIds: nextDismissed }
       }
 
+      const nextDelayMinutes = Math.floor(payload.delayMinutes)
+      const existing = state.delayAlerts[payload.busId]
+      let nextDismissed = state.dismissedIds
+      if (
+        alertId in state.dismissedIds &&
+        existing?.delayMinutes !== nextDelayMinutes
+      ) {
+        nextDismissed = { ...state.dismissedIds }
+        delete nextDismissed[alertId]
+      }
+
       return {
         delayAlerts: {
           ...state.delayAlerts,
@@ -132,11 +150,12 @@ export const useFleetStore = create<FleetState>()((set) => ({
             id: alertId,
             busId: payload.busId,
             tripId: payload.tripId,
-            delayMinutes: Math.floor(payload.delayMinutes),
+            delayMinutes: nextDelayMinutes,
             reason: payload.reason,
             timestamp: payload.timestamp || new Date().toISOString(),
           },
         },
+        dismissedIds: nextDismissed,
       }
     }),
 
