@@ -329,7 +329,27 @@ export class BookingRepository {
             const bookingIds = pendingBookings.map((b) => b.id);
             const seatIds = pendingBookings.map((b) => b.seatId);
 
-            await this.releasePendingSeats(tx, bookingIds, seatIds);
+            const { deletedCount, freedCount } = await this.releasePendingSeats(
+                tx,
+                bookingIds,
+                seatIds
+            );
+
+            if (deletedCount === 0 || freedCount === 0) {
+                return [];
+            }
+
+            if (freedCount < seatIds.length) {
+                const freedSeats = await tx.seat.findMany({
+                    where: {
+                        id: { in: seatIds },
+                        status: SeatStatus.AVAILABLE,
+                        booking: { is: null },
+                    },
+                    select: { id: true },
+                });
+                return freedSeats.map((s) => s.id);
+            }
 
             return seatIds;
         });

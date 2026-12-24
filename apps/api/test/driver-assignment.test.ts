@@ -168,25 +168,47 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
         expect(invalidateSpy).toHaveBeenCalledWith("user-prev");
     });
 
-    it("revokes tokens and disconnects driver sockets on DriverService.delete", async () => {
+    it("deletes driver in DB before revoking tokens and disconnecting sockets", async () => {
+        const callOrder: string[] = [];
         const findDriverSpy = spyOn(driverRepository, "findById").mockResolvedValue({
             id: "driver-del",
             userId: "user-del",
             assignedBusId: "bus-1",
         } as any);
-        const revokeSpy = spyOn(tokenRevocationService, "revokeAllUserTokens").mockImplementation(() => {});
-        const invalidateSpy = spyOn(socketModule, "invalidateDriverSockets").mockResolvedValue();
-        const deleteSpy = spyOn(driverRepository, "delete").mockResolvedValue({
-            id: "driver-del",
-            userId: "user-del",
-        } as any);
-        spies.push(findDriverSpy, revokeSpy, invalidateSpy, deleteSpy);
+        const deleteSpy = spyOn(driverRepository, "delete").mockImplementation(async () => {
+            callOrder.push("delete");
+            return { id: "driver-del", userId: "user-del" } as any;
+        });
+        const revokeSpy = spyOn(tokenRevocationService, "revokeAllUserTokens").mockImplementation(() => {
+            callOrder.push("revoke");
+        });
+        const invalidateSpy = spyOn(socketModule, "invalidateDriverSockets").mockImplementation(async () => {
+            callOrder.push("invalidate");
+        });
+        spies.push(findDriverSpy, deleteSpy, revokeSpy, invalidateSpy);
 
         await driverService.delete("driver-del");
 
+        expect(callOrder).toEqual(["delete", "revoke", "invalidate"]);
+        expect(deleteSpy).toHaveBeenCalledWith("driver-del");
         expect(revokeSpy).toHaveBeenCalledWith("user-del");
         expect(invalidateSpy).toHaveBeenCalledWith("user-del", { disconnect: true });
-        expect(deleteSpy).toHaveBeenCalledWith("driver-del");
+    });
+
+    it("does not revoke tokens or disconnect sockets when driverRepository.delete fails", async () => {
+        const findDriverSpy = spyOn(driverRepository, "findById").mockResolvedValue({
+            id: "driver-del-fail",
+            userId: "user-del-fail",
+            assignedBusId: "bus-1",
+        } as any);
+        const deleteSpy = spyOn(driverRepository, "delete").mockRejectedValue(new Error("DB delete failed"));
+        const revokeSpy = spyOn(tokenRevocationService, "revokeAllUserTokens").mockImplementation(() => {});
+        const invalidateSpy = spyOn(socketModule, "invalidateDriverSockets").mockResolvedValue();
+        spies.push(findDriverSpy, deleteSpy, revokeSpy, invalidateSpy);
+
+        await expect(driverService.delete("driver-del-fail")).rejects.toThrow("DB delete failed");
+        expect(revokeSpy).not.toHaveBeenCalled();
+        expect(invalidateSpy).not.toHaveBeenCalled();
     });
 
     it("throws AppError(404, 'Driver not found') when driver does not exist", async () => {

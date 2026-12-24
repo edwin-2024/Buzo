@@ -198,6 +198,106 @@ describe("Reservation Hold, Expiry & Concurrency Suite", () => {
             broadcastSpy.mockRestore();
         });
 
+        it("cancelPendingReservations returns [] and skips broadcast when concurrent confirmPayment wins completely", async () => {
+            let seatUpdateCalled = false;
+            const deletedZeroDb = {
+                $transaction: async (fn: (tx: any) => Promise<any>) =>
+                    fn({
+                        booking: {
+                            findMany: async () => [{ id: "b-paid-1", seatId: "s-paid-1" }],
+                            deleteMany: async () => ({ count: 0 }),
+                        },
+                        seat: {
+                            updateMany: async () => {
+                                seatUpdateCalled = true;
+                                return { count: 0 };
+                            },
+                        },
+                    }),
+            };
+
+            const repoDeleteZero = new BookingRepository(deletedZeroDb as any);
+            const deleteZeroResult = await repoDeleteZero.cancelPendingReservations("passenger-1", "trip-1");
+            expect(seatUpdateCalled).toBe(false);
+            expect(deleteZeroResult).toEqual([]);
+
+            const freedZeroDb = {
+                $transaction: async (fn: (tx: any) => Promise<any>) =>
+                    fn({
+                        booking: {
+                            findMany: async () => [{ id: "b-paid-2", seatId: "s-paid-2" }],
+                            deleteMany: async () => ({ count: 1 }),
+                        },
+                        seat: {
+                            updateMany: async () => ({ count: 0 }),
+                        },
+                    }),
+            };
+
+            const repoFreedZero = new BookingRepository(freedZeroDb as any);
+            const freedZeroResult = await repoFreedZero.cancelPendingReservations("passenger-1", "trip-1");
+            expect(freedZeroResult).toEqual([]);
+
+            const cancelSpy = spyOn(bookingRepository, "cancelPendingReservations").mockResolvedValue(deleteZeroResult);
+            const broadcastSpy = spyOn(socketModule, "broadcastSeatUpdate").mockImplementation(() => {});
+            try {
+                const serviceResult = await bookingService.cancelPendingReservations("passenger-1", "trip-1");
+                expect(serviceResult).toEqual([]);
+                expect(broadcastSpy).not.toHaveBeenCalled();
+            } finally {
+                cancelSpy.mockRestore();
+                broadcastSpy.mockRestore();
+            }
+        });
+
+        it("cancelPendingReservations returns and broadcasts only actually-freed seats on partial concurrent confirmPayment", async () => {
+            let findManyArgs: any = null;
+            const partialDb = {
+                $transaction: async (fn: (tx: any) => Promise<any>) =>
+                    fn({
+                        booking: {
+                            findMany: async () => [
+                                { id: "b-paid", seatId: "s-paid" },
+                                { id: "b-freed", seatId: "s-freed" },
+                            ],
+                            deleteMany: async () => ({ count: 1 }),
+                        },
+                        seat: {
+                            updateMany: async () => ({ count: 1 }),
+                            findMany: async (args: any) => {
+                                findManyArgs = args;
+                                return [{ id: "s-freed" }];
+                            },
+                        },
+                    }),
+            };
+
+            const repo = new BookingRepository(partialDb as any);
+            const releasedSeatIds = await repo.cancelPendingReservations("passenger-1", "trip-1");
+
+            expect(findManyArgs).toEqual({
+                where: {
+                    id: { in: ["s-paid", "s-freed"] },
+                    status: SeatStatus.AVAILABLE,
+                    booking: { is: null },
+                },
+                select: { id: true },
+            });
+            expect(releasedSeatIds).toEqual(["s-freed"]);
+
+            const cancelSpy = spyOn(bookingRepository, "cancelPendingReservations").mockResolvedValue(releasedSeatIds);
+            const broadcastSpy = spyOn(socketModule, "broadcastSeatUpdate").mockImplementation(() => {});
+            try {
+                const serviceResult = await bookingService.cancelPendingReservations("passenger-1", "trip-1");
+                expect(serviceResult).toEqual(["s-freed"]);
+                expect(broadcastSpy).toHaveBeenCalledTimes(1);
+                expect(broadcastSpy).toHaveBeenCalledWith("trip-1", ["s-freed"], SeatStatus.AVAILABLE);
+            } finally {
+                cancelSpy.mockRestore();
+                broadcastSpy.mockRestore();
+            }
+        });
+
         it("cleanupExpiredReservations should sweep stale holds across trips and broadcast updates", async () => {
             const cleanupSpy = spyOn(bookingRepository, "cleanupExpiredReservations").mockResolvedValue({
                 releasedCount: 1,

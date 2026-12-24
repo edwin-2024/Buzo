@@ -91,11 +91,14 @@ async function canBroadcastForBus(socket: Socket, busId: string): Promise<boolea
         typeof checkedAt !== "number" || now - checkedAt >= ASSIGNED_BUS_CACHE_TTL_MS;
 
     if (assignedBusId === undefined || cacheExpired) {
+        const epochBefore: number = socket.data.assignedBusEpoch ?? 0;
         try {
             const driver = await driverRepository.findByUserId(user.userId);
             assignedBusId = driver?.assignedBusId ?? null;
-            socket.data.assignedBusId = assignedBusId;
-            socket.data.assignedBusCheckedAt = now;
+            if ((socket.data.assignedBusEpoch ?? 0) === epochBefore) {
+                socket.data.assignedBusId = assignedBusId;
+                socket.data.assignedBusCheckedAt = now;
+            }
         } catch (err) {
             console.error("Error verifying driver bus assignment:", err);
             return false;

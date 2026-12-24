@@ -107,6 +107,7 @@ export async function invalidateDriverSockets(
             if (sock.data?.user?.userId !== userId) {
                 continue;
             }
+            sock.data.assignedBusEpoch = (sock.data.assignedBusEpoch ?? 0) + 1;
             delete sock.data.assignedBusId;
             delete sock.data.assignedBusCheckedAt;
             if (options?.disconnect) {

@@ -492,6 +492,71 @@ describe("Socket.IO Authentication & Broadcast Authorization Suite", () => {
             }
         });
 
+        it("should not repopulate assignedBusId cache if invalidateDriverSockets runs during an in-flight findByUserId", async () => {
+            let resolveFirstLookup!: (value: any) => void;
+            let signalFirstLookupStarted!: () => void;
+            const firstLookupStarted = new Promise<void>((resolve) => {
+                signalFirstLookupStarted = resolve;
+            });
+            const firstLookupPromise = new Promise<any>((resolve) => {
+                resolveFirstLookup = resolve;
+            });
+            let lookupCount = 0;
+
+            const driverSpy = spyOn(driverRepository, "findByUserId").mockImplementation(async (userId: string) => {
+                lookupCount += 1;
+                if (lookupCount === 1) {
+                    signalFirstLookupStarted();
+                    return firstLookupPromise;
+                }
+                return { id: "d-epoch", userId, assignedBusId: "bus-reassigned" } as any;
+            });
+            const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
+            spies.push(driverSpy, locationSpy);
+
+            const liveServer = createServer();
+            const liveIo = initializeSocket(liveServer);
+            await new Promise<void>((resolve) => liveServer.listen(0, "127.0.0.1", () => resolve()));
+            const livePort = (liveServer.address() as any).port;
+            const liveClient = Client(`http://127.0.0.1:${livePort}`, {
+                forceNew: true,
+                reconnection: false,
+                auth: { token: signToken({ userId: "driver-epoch", role: "DRIVER" }) },
+            });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    liveClient.once("connect", () => resolve());
+                    liveClient.once("connect_error", reject);
+                });
+
+                liveClient.emit("busLocationUpdate", { busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+                await firstLookupStarted;
+
+                // Invalidate while findByUserId is still in flight
+                await invalidateDriverSockets("driver-epoch");
+                const [serverSocket] = await liveIo.fetchSockets();
+                expect(serverSocket?.data.assignedBusEpoch).toBe(1);
+
+                // Resolve the stale in-flight lookup; current call evaluates DB result, cache must remain empty
+                resolveFirstLookup({ id: "d-epoch", userId: "driver-epoch", assignedBusId: targetBusId });
+                await sleep(50);
+
+                expect(locationSpy).toHaveBeenCalledTimes(1);
+                expect(serverSocket?.data.assignedBusId).toBeUndefined();
+                expect(serverSocket?.data.assignedBusCheckedAt).toBeUndefined();
+
+                // Next event must re-query DB and reject the old bus
+                liveClient.emit("busLocationUpdate", { busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+                await sleep(50);
+                expect(driverSpy).toHaveBeenCalledTimes(2);
+                expect(locationSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                liveClient.close();
+                liveIo.close();
+                liveServer.close();
+            }
+        });
+
         it("should throttle WS-supplied forcePersist per busId", async () => {
             const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
             spies.push(locationSpy);

@@ -89,11 +89,13 @@ export class DriverService {
     async delete(id: string) {
         const driver = await this.findById(id);
 
+        const result = await driverRepository.delete(id);
+
         // Security: Revoke all tokens issued to this driver so demoted drivers cannot invoke privileged endpoints
         tokenRevocationService.revokeAllUserTokens(driver.userId);
         await invalidateDriverSockets(driver.userId, { disconnect: true });
 
-        return driverRepository.delete(id);
+        return result;
     }
 }
 
