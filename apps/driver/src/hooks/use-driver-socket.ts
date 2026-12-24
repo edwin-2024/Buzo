@@ -3,15 +3,28 @@ import { io, type Socket } from "socket.io-client"
 import { api } from "@/lib/axios"
 import { getSocketUrl } from "@/lib/env"
 import { PENDING_STATUSES_STORAGE_KEY } from "@/lib/storage-keys"
+import { useAuthStore } from "@/stores/auth.store"
 import { useCockpitStore } from "@/stores/cockpit.store"
 import type { LocationPayload, TripItem, TripStatusPatch } from "@/types/driver"
 
 const STATUS_RETRY_BASE_MS = 2000
 const STATUS_RETRY_MAX_MS = 30000
 
-function getPermanentClientErrorStatus(err: unknown): number | null {
+function getHttpStatus(err: unknown): number | undefined {
   const status = (err as { response?: { status?: number } })?.response?.status
-  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+  return typeof status === "number" ? status : undefined
+}
+
+function getPermanentClientErrorStatus(err: unknown): number | null {
+  const status = getHttpStatus(err)
+  if (
+    status !== undefined &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 401 &&
+    status !== 408 &&
+    status !== 429
+  ) {
     return status
   }
   return null
@@ -56,6 +69,7 @@ function loadPendingStatuses(): Map<string, TripStatusPatch> {
 }
 
 function savePendingStatuses(map: Map<string, TripStatusPatch>): void {
+  if (!useAuthStore.getState().token) return
   try {
     if (map.size === 0) {
       localStorage.removeItem(PENDING_STATUSES_STORAGE_KEY)
@@ -147,7 +161,7 @@ export function useDriverSocket({
     if (!isMountedRef.current) return
     if (retryTimerRef.current !== null) return
     if (pendingStatusesRef.current.size === 0) return
-    if (!tokenRef.current) return
+    if (!tokenRef.current || !useAuthStore.getState().token) return
     if (typeof navigator !== "undefined" && !navigator.onLine) return
 
     const delay = Math.min(
@@ -164,16 +178,24 @@ export function useDriverSocket({
   const flushPendingPatches = useCallback(async () => {
     if (isFlushingRef.current) return
     if (typeof navigator !== "undefined" && !navigator.onLine) return
-    if (!tokenRef.current) return
+    if (!tokenRef.current || !useAuthStore.getState().token) return
     if (pendingLocationsRef.current.size === 0 && pendingStatusesRef.current.size === 0) return
 
     isFlushingRef.current = true
+    let authInvalidated = false
     try {
       const statusEntries = Array.from(pendingStatusesRef.current.entries())
       for (const [tripId, patch] of statusEntries) {
-        if (!tokenRef.current) break
+        if (!tokenRef.current || !useAuthStore.getState().token) {
+          authInvalidated = true
+          return
+        }
         try {
           await api.patch(`/trips/${patch.tripId}`, { status: patch.status })
+          if (!useAuthStore.getState().token) {
+            authInvalidated = true
+            return
+          }
           const latest = pendingStatusesRef.current.get(tripId)
           if (latest === patch || (latest && latest.status === patch.status)) {
             pendingStatusesRef.current.delete(tripId)
@@ -183,6 +205,10 @@ export function useDriverSocket({
             }
           }
         } catch (err) {
+          if (!useAuthStore.getState().token || getHttpStatus(err) === 401) {
+            authInvalidated = true
+            return
+          }
           const permanentStatus = getPermanentClientErrorStatus(err)
           if (permanentStatus !== null) {
             const latest = pendingStatusesRef.current.get(tripId)
@@ -203,7 +229,10 @@ export function useDriverSocket({
 
       const locEntries = Array.from(pendingLocationsRef.current.entries())
       for (const [busId, payload] of locEntries) {
-        if (!tokenRef.current) break
+        if (!tokenRef.current || !useAuthStore.getState().token) {
+          authInvalidated = true
+          return
+        }
         try {
           await api.patch(`/buses/${payload.busId}/location`, {
             latitude: payload.latitude,
@@ -212,11 +241,19 @@ export function useDriverSocket({
             speed: payload.speed,
             forcePersist: Boolean(payload.forcePersist),
           })
+          if (!useAuthStore.getState().token) {
+            authInvalidated = true
+            return
+          }
           const latest = pendingLocationsRef.current.get(busId)
           if (latest && isSameLocationPayload(latest, payload)) {
             pendingLocationsRef.current.delete(busId)
           }
         } catch (err) {
+          if (!useAuthStore.getState().token || getHttpStatus(err) === 401) {
+            authInvalidated = true
+            return
+          }
           if (getPermanentClientErrorStatus(err) !== null) {
             const latest = pendingLocationsRef.current.get(busId)
             if (latest && isSameLocationPayload(latest, payload)) {
@@ -228,12 +265,17 @@ export function useDriverSocket({
       }
     } finally {
       isFlushingRef.current = false
-      updateQueuedCount()
-      if (pendingStatusesRef.current.size === 0) {
+      if (authInvalidated || !useAuthStore.getState().token) {
         retryAttemptRef.current = 0
         clearRetryTimer()
       } else {
-        scheduleStatusRetry()
+        updateQueuedCount()
+        if (pendingStatusesRef.current.size === 0) {
+          retryAttemptRef.current = 0
+          clearRetryTimer()
+        } else {
+          scheduleStatusRetry()
+        }
       }
     }
   }, [updateQueuedCount, clearRetryTimer, scheduleStatusRetry])
@@ -244,6 +286,7 @@ export function useDriverSocket({
 
   const queueStatusPatch = useCallback(
     (patch: TripStatusPatch) => {
+      if (!useAuthStore.getState().token) return
       pendingStatusesRef.current.set(patch.tripId, patch)
       savePendingStatuses(pendingStatusesRef.current)
       updateQueuedCount()
@@ -295,7 +338,16 @@ export function useDriverSocket({
               updateQueuedCount()
             }
           })
-          .catch(() => {
+          .catch((err: unknown) => {
+            if (!useAuthStore.getState().token || getHttpStatus(err) === 401) {
+              return
+            }
+            if (getPermanentClientErrorStatus(err) !== null) {
+              return
+            }
+            if (socketRef.current?.connected) {
+              return
+            }
             const current = pendingLocationsRef.current.get(payload.busId)
             if (current && current !== existing) {
               if (nextPayload.forcePersist && !current.forcePersist) {
@@ -355,7 +407,7 @@ export function useDriverSocket({
     }
     updateQueuedCount()
 
-    if (pendingStatusesRef.current.size > 0 && tokenRef.current) {
+    if (pendingStatusesRef.current.size > 0 && tokenRef.current && useAuthStore.getState().token) {
       retryAttemptRef.current = 0
       clearRetryTimer()
       void flushPendingPatches()

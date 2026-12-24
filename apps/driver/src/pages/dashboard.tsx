@@ -196,7 +196,11 @@ export function DashboardPage() {
           old ? old.map((t) => (t.id === trip.id ? { ...t, status: "COMPLETED" } : t)) : old
         )
         store.announce(`Trip ${trip.route.name} completed and coach released.`)
-      } catch {
+      } catch (err: unknown) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 401 || !useAuthStore.getState().token) {
+          return
+        }
         socketApi.queueStatusPatch({ tripId: trip.id, status: "COMPLETED" })
         queuedAlertTripIdRef.current = trip.id
         setActionAlert(
@@ -302,6 +306,7 @@ export function DashboardPage() {
       api
         .patch(`/trips/${trip.id}`, { status: "IN_PROGRESS" })
         .then(() => {
+          if (startAttemptIdRef.current !== attemptId) return
           queryClient.setQueryData<TripItem[]>(["my-trips"], (old) =>
             old ? old.map((t) => (t.id === trip.id ? { ...t, status: "IN_PROGRESS" } : t)) : old
           )
