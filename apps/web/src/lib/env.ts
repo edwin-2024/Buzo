@@ -19,7 +19,13 @@ export const DRIVER_PORTAL_URL =
 
 export function getSafeRedirect(target: string | null): string | null {
   if (!target) return null
-  if (target.startsWith("/") && !target.startsWith("//")) return target
+  if (
+    target.startsWith("/") &&
+    !target.startsWith("//") &&
+    !target.startsWith("/\\")
+  ) {
+    return target
+  }
   try {
     const parsed = new URL(target)
     const allowedOrigins = new Set([

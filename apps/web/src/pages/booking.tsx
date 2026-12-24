@@ -59,13 +59,19 @@ export function BookingPage() {
   const [deck, setDeck] = useState<"ALL" | "LOWER" | "UPPER">("ALL")
   const [hoveredSeat, setHoveredSeat] = useState<number | null>(null)
   const stepRef = useRef<"SEAT" | "PAYMENT">(step)
+  const isSubmittingRef = useRef(false)
 
   useEffect(() => {
     stepRef.current = step
   }, [step])
 
+  useEffect(() => {
+    isSubmittingRef.current = false
+  }, [tripId])
+
   // If live updates remove the last selected seat during review, return to seat map
   useEffect(() => {
+    if (isSubmittingRef.current) return
     if (step === "PAYMENT" && selectedSeats.length === 0) {
       setStep("SEAT")
       toast.warning(
@@ -131,7 +137,7 @@ export function BookingPage() {
           )
         })
 
-        if (updatedStatus !== "AVAILABLE") {
+        if (updatedStatus !== "AVAILABLE" && !isSubmittingRef.current) {
           setSelectedSeats((prev) => {
             const next = prev.filter((id) => !updatedIds.includes(id))
             if (
@@ -169,6 +175,7 @@ export function BookingPage() {
       navigate(`/payment?tripId=${tripId}`)
     },
     onError: (error) => {
+      isSubmittingRef.current = false
       queryClient.invalidateQueries({ queryKey: ["seats", tripId] })
       const msg = axios.isAxiosError(error)
         ? (error.response?.data as { message?: string } | undefined)?.message
@@ -241,7 +248,14 @@ export function BookingPage() {
       navigate(`/login?redirect=${encodeURIComponent(`/booking/${tripId}`)}`)
       return
     }
-    if (selectedSeats.length === 0 || bookMutation.isPending) return
+    if (
+      selectedSeats.length === 0 ||
+      bookMutation.isPending ||
+      isSubmittingRef.current
+    ) {
+      return
+    }
+    isSubmittingRef.current = true
     bookMutation.mutate(selectedSeats)
   }
 

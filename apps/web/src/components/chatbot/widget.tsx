@@ -134,6 +134,7 @@ export function ChatbotWidget() {
   const location = useLocation()
   const reduceMotion = prefersReducedMotion()
   const isBookingRoute = location.pathname.startsWith("/booking/")
+  const userId = useAuthStore((s) => s.user?.id ?? null)
 
   const [isOpen, setIsOpen] = useState(false)
   const [messages, setMessages] = useState<Message[]>(() => {
@@ -157,6 +158,7 @@ export function ChatbotWidget() {
   const persistTimerRef = useRef<number | null>(null)
   const messagesRef = useRef<Message[]>(messages)
   const isLoadingRef = useRef<boolean>(isLoading)
+  const prevUserIdRef = useRef<string | null>(userId)
 
   const updateMessages = useCallback(
     (updater: Message[] | ((prev: Message[]) => Message[])) => {
@@ -235,9 +237,10 @@ export function ChatbotWidget() {
     })
   }, [messages, isLoading, isOpen])
 
-  const handleClearHistory = () => {
-    abortControllerRef.current?.abort()
+  const resetConversation = useCallback(() => {
+    const controller = abortControllerRef.current
     abortControllerRef.current = null
+    controller?.abort()
     if (persistTimerRef.current !== null) {
       window.clearTimeout(persistTimerRef.current)
       persistTimerRef.current = null
@@ -247,8 +250,22 @@ export function ChatbotWidget() {
     } catch {
       // ignore storage errors
     }
+    setInput("")
     updateLoading(false)
     updateMessages([INITIAL_MESSAGE])
+  }, [updateLoading, updateMessages])
+
+  // Reset conversation and cancel active streams on logout or account switch
+  useEffect(() => {
+    const prevUserId = prevUserIdRef.current
+    prevUserIdRef.current = userId
+    if (prevUserId !== null && prevUserId !== userId) {
+      resetConversation()
+    }
+  }, [userId, resetConversation])
+
+  const handleClearHistory = () => {
+    resetConversation()
   }
 
   const sendMessage = useCallback(

@@ -73,7 +73,12 @@ export function SearchPage() {
   const [dateOpen, setDateOpen] = useState(false)
   const [swapRotation, setSwapRotation] = useState(0)
 
-  const { data: stops, isLoading: stopsLoading } = useQuery<Stop[]>({
+  const {
+    data: stops,
+    isLoading: stopsLoading,
+    isError: stopsError,
+    refetch: refetchStops,
+  } = useQuery<Stop[]>({
     queryKey: ["stops"],
     queryFn: async () => {
       const { data } = await api.get("/stops")
@@ -102,7 +107,8 @@ export function SearchPage() {
   }, [dateStr])
 
   const needsStopLookup = Boolean(source || destination)
-  const canQueryTrips = !needsStopLookup || !stopsLoading
+  const stopsLookupFailed = needsStopLookup && stopsError
+  const canQueryTrips = !needsStopLookup || (!stopsLoading && !stopsError)
   const tzOffsetMinutes = dateStr
     ? String((selectedDate ?? new Date()).getTimezoneOffset())
     : null
@@ -111,6 +117,7 @@ export function SearchPage() {
     data: trips,
     isLoading: tripsLoading,
     isError,
+    refetch: refetchTrips,
   } = useQuery<Trip[]>({
     queryKey: [
       "trips",
@@ -157,8 +164,14 @@ export function SearchPage() {
     setSwapRotation((prev) => prev + 180)
   }
 
-  const sourceName = originParam || "All origins"
-  const destName = destinationParam || "All destinations"
+  const sourceName =
+    originParam ||
+    (stopsLookupFailed && source ? "Selected origin" : "All origins")
+  const destName =
+    destinationParam ||
+    (stopsLookupFailed && destination
+      ? "Selected destination"
+      : "All destinations")
 
   const { matchingBookableTrips, hiddenPastCount } = useMemo(() => {
     if (!Array.isArray(trips)) {
@@ -613,13 +626,31 @@ export function SearchPage() {
                 </CardContent>
               </Card>
             ))
-          ) : isError ? (
-            <div className="card-luxe rounded-2xl p-10 text-center">
-              <AlertCircle className="mx-auto mb-3 h-10 w-10 text-destructive-ink" />
-              <div className="text-lg font-bold">Unable to load schedules</div>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Check that the API server is running and try again.
-              </p>
+          ) : stopsLookupFailed || isError ? (
+            <div className="card-luxe space-y-4 rounded-2xl p-10 text-center">
+              <AlertCircle className="mx-auto h-10 w-10 text-destructive-ink" />
+              <div>
+                <div className="text-lg font-bold">
+                  {stopsLookupFailed
+                    ? "Unable to load stops"
+                    : "Unable to load schedules"}
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {stopsLookupFailed
+                    ? "We couldn't resolve the selected origin or destination stops. Please try again."
+                    : "Check that the API server is running and try again."}
+                </p>
+              </div>
+              <Button
+                onClick={() => {
+                  if (stopsLookupFailed) void refetchStops()
+                  else void refetchTrips()
+                }}
+                className="gap-2 rounded-xl font-semibold"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Retry
+              </Button>
             </div>
           ) : sortedTrips.length > 0 ? (
             sortedTrips.map((trip, idx) => {

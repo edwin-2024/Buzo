@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -64,6 +64,17 @@ function parseCoord(value: number | string | null | undefined): number | null {
   }
   const num = Number(value)
   return Number.isFinite(num) ? num : null
+}
+
+function parseTimestampMs(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
 }
 
 interface CoachPopupData {
@@ -325,15 +336,20 @@ function MapFitBounds({
  * Disables follow mode whenever the user drags or uses wheel/touch zoom on the map.
  */
 function UserInteractionGuard({ onUserMove }: { onUserMove: () => void }) {
+  const onUserMoveRef = useRef(onUserMove)
+  useEffect(() => {
+    onUserMoveRef.current = onUserMove
+  }, [onUserMove])
+
   const map = useMapEvents({
     dragstart: () => {
-      onUserMove()
+      onUserMoveRef.current()
     },
   })
 
   useEffect(() => {
     const container = map.getContainer()
-    const handleWheel = () => onUserMove()
+    const handleWheel = () => onUserMoveRef.current()
     container.addEventListener("wheel", handleWheel, { passive: true })
 
     // Re-sync tile bounds immediately on initial layout or viewport resize
@@ -346,7 +362,7 @@ function UserInteractionGuard({ onUserMove }: { onUserMove: () => void }) {
       observer.disconnect()
       container.removeEventListener("wheel", handleWheel)
     }
-  }, [map, onUserMove])
+  }, [map])
 
   return null
 }
@@ -504,6 +520,9 @@ export function LiveMapView({ tripId }: { tripId: string }) {
   const [isOnBreak, setIsOnBreak] = useState(false)
   const [breakInfo, setBreakInfo] = useState<BreakInfo | null>(null)
   const [isSheetExpanded, setIsSheetExpanded] = useState(false)
+  const latestLocationTimestampRef = useRef<number | null>(null)
+  const hasSocketLocationRef = useRef(false)
+  const handleUserMove = useCallback(() => setFollowBus(false), [])
 
   const {
     data: trip,
@@ -521,6 +540,8 @@ export function LiveMapView({ tripId }: { tripId: string }) {
 
   // Reset telemetry when switching trips
   useEffect(() => {
+    latestLocationTimestampRef.current = null
+    hasSocketLocationRef.current = false
     setBusLocation(null)
     setBusSpeed(0)
     setBusHeading(null)
@@ -543,14 +564,24 @@ export function LiveMapView({ tripId }: { tripId: string }) {
         if (controller.signal.aborted) return
         const lat = parseCoord(res.data?.latitude)
         const lng = parseCoord(res.data?.longitude)
-        if (lat !== null && lng !== null) {
-          setBusLocation({ lat, lng })
-          setBusSpeed(typeof res.data.speed === "number" ? res.data.speed : 0)
-          setBusHeading(
-            typeof res.data.heading === "number" ? res.data.heading : null
-          )
-          setLastUpdated(new Date(res.data.updatedAt || Date.now()))
+        if (lat === null || lng === null) return
+
+        const incomingTs = parseTimestampMs(res.data?.updatedAt)
+        const currentTs = latestLocationTimestampRef.current
+        if (
+          hasSocketLocationRef.current &&
+          (incomingTs === null || currentTs === null || incomingTs <= currentTs)
+        ) {
+          return
         }
+
+        latestLocationTimestampRef.current = incomingTs
+        setBusLocation({ lat, lng })
+        setBusSpeed(typeof res.data.speed === "number" ? res.data.speed : 0)
+        setBusHeading(
+          typeof res.data.heading === "number" ? res.data.heading : null
+        )
+        setLastUpdated(incomingTs !== null ? new Date(incomingTs) : new Date())
       })
       .catch((err) => {
         if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
@@ -597,10 +628,13 @@ export function LiveMapView({ tripId }: { tripId: string }) {
         const lat = parseCoord(data?.latitude)
         const lng = parseCoord(data?.longitude)
         if (lat !== null && lng !== null) {
+          const incomingTs = parseTimestampMs(data?.updatedAt)
+          hasSocketLocationRef.current = true
+          latestLocationTimestampRef.current = incomingTs
           setBusLocation({ lat, lng })
           if (typeof data.speed === "number") setBusSpeed(data.speed)
           if (typeof data.heading === "number") setBusHeading(data.heading)
-          setLastUpdated(new Date(data.updatedAt || Date.now()))
+          setLastUpdated(incomingTs !== null ? new Date(incomingTs) : new Date())
         }
       }
     )
@@ -941,7 +975,7 @@ export function LiveMapView({ tripId }: { tripId: string }) {
 
           <MapFitBounds points={routePoints} tripKey={tripId} />
           <MapController center={center} follow={Boolean(followBus && busLocation)} />
-          <UserInteractionGuard onUserMove={() => setFollowBus(false)} />
+          <UserInteractionGuard onUserMove={handleUserMove} />
 
           {routePoints.length > 1 && (
             <>
