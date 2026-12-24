@@ -370,6 +370,104 @@ describe("Reservation Hold, Expiry & Concurrency Suite", () => {
             expect(seatUpdateCalled).toBe(false);
             expect(releaseResult).toEqual({ releasedCount: 0, tripSeatMap: [] });
         });
+
+        it("returns zero releasedCount and skips seat update when concurrent confirmPayment makes deleteMany return count 0", async () => {
+            let seatUpdateCalled = false;
+            const mockDb = {
+                booking: {
+                    findMany: async () => [{ id: "b-paid-1", seatId: "s-paid-1", tripId: "trip-paid" }],
+                },
+                $transaction: async (fn: (tx: any) => Promise<any>) =>
+                    fn({
+                        booking: {
+                            findMany: async () => [{ id: "b-paid-1", seatId: "s-paid-1", tripId: "trip-paid" }],
+                            deleteMany: async () => ({ count: 0 }),
+                        },
+                        seat: {
+                            updateMany: async () => {
+                                seatUpdateCalled = true;
+                                return { count: 0 };
+                            },
+                        },
+                    }),
+            };
+
+            const repo = new BookingRepository(mockDb as any);
+            const result = await repo.cleanupExpiredReservations("trip-paid");
+
+            expect(seatUpdateCalled).toBe(false);
+            expect(result).toEqual({
+                releasedCount: 0,
+                seatIds: [],
+                tripIds: [],
+                tripSeatMap: [],
+            });
+        });
+
+        it("returns zero releasedCount when deleted bookings free zero seats (no phantom broadcast)", async () => {
+            const mockDb = {
+                booking: {
+                    findMany: async () => [{ id: "b-phantom-1", seatId: "s-phantom-1", tripId: "trip-p" }],
+                },
+                $transaction: async (fn: (tx: any) => Promise<any>) =>
+                    fn({
+                        booking: {
+                            findMany: async () => [{ id: "b-phantom-1", seatId: "s-phantom-1", tripId: "trip-p" }],
+                            deleteMany: async () => ({ count: 1 }),
+                        },
+                        seat: {
+                            updateMany: async () => ({ count: 0 }),
+                        },
+                    }),
+            };
+
+            const repo = new BookingRepository(mockDb as any);
+            const result = await repo.releaseExpiredReservationsForPassenger("passenger-p");
+
+            expect(result).toEqual({ releasedCount: 0, tripSeatMap: [] });
+        });
+
+        it("re-queries freed seats on partial concurrent confirmPayment so only actually-freed seats are returned", async () => {
+            let findManyWhere: any = null;
+            const mockRows = [
+                { id: "b-paid", seatId: "s-paid", tripId: "trip-1" },
+                { id: "b-freed", seatId: "s-freed", tripId: "trip-2" },
+            ];
+            const mockDb = {
+                booking: {
+                    findMany: async () => mockRows,
+                },
+                $transaction: async (fn: (tx: any) => Promise<any>) =>
+                    fn({
+                        booking: {
+                            findMany: async () => mockRows,
+                            deleteMany: async () => ({ count: 1 }),
+                        },
+                        seat: {
+                            updateMany: async () => ({ count: 1 }),
+                            findMany: async (args: any) => {
+                                findManyWhere = args.where;
+                                return [{ id: "s-freed", tripId: "trip-2" }];
+                            },
+                        },
+                    }),
+            };
+
+            const repo = new BookingRepository(mockDb as any);
+            const result = await repo.cleanupExpiredReservations();
+
+            expect(findManyWhere).toEqual({
+                id: { in: ["s-paid", "s-freed"] },
+                status: SeatStatus.AVAILABLE,
+                booking: { is: null },
+            });
+            expect(result).toEqual({
+                releasedCount: 1,
+                seatIds: ["s-freed"],
+                tripIds: ["trip-2"],
+                tripSeatMap: [["trip-2", ["s-freed"]]],
+            });
+        });
     });
 
     describe("Client-side Hold Expiry Math Verification", () => {

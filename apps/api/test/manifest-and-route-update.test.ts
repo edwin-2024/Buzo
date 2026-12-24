@@ -6,7 +6,7 @@ import { tripRepository, TripRepository } from "../src/repositories/trip.reposit
 import { routeRepository, RouteRepository } from "../src/repositories/route.repository";
 import { routeService } from "../src/services/route.service";
 import { stopRepository } from "../src/repositories/stop.repository";
-import { BookingRepository } from "../src/repositories/booking.repository";
+import { BookingRepository, bookingRepository } from "../src/repositories/booking.repository";
 import { bookingService } from "../src/services/booking.service";
 import { busLocationService } from "../src/services/bus-location.service";
 import { tokenRevocationService } from "../src/services/token-revocation.service";
@@ -786,20 +786,25 @@ describe("Trip Manifest Endpoint & Route Stops Update Suite", () => {
                 seatIds: [],
             } as any);
             const releaseSpy = spyOn(
-                BookingRepository.prototype,
+                bookingRepository,
                 "releaseExpiredReservationsForPassenger"
             ).mockResolvedValue({
                 releasedCount: 0,
                 tripSeatMap: [],
             });
-            const repoSpy = spyOn(BookingRepository.prototype, "findMyBookings").mockResolvedValue([]);
-            spies.push(cleanupSpy, releaseSpy, repoSpy);
+            const repoSpy = spyOn(bookingRepository, "findMyBookings").mockResolvedValue([]);
 
-            const result = await bookingService.findMyBookings("passenger-1");
-            expect(result).toEqual([]);
-            expect(cleanupSpy).not.toHaveBeenCalled();
-            expect(releaseSpy).toHaveBeenCalledWith("passenger-1");
-            expect(repoSpy).toHaveBeenCalledWith("passenger-1");
+            try {
+                const result = await bookingService.findMyBookings("passenger-1");
+                expect(result).toEqual([]);
+                expect(cleanupSpy).not.toHaveBeenCalled();
+                expect(releaseSpy).toHaveBeenCalledWith("passenger-1");
+                expect(repoSpy).toHaveBeenCalledWith("passenger-1");
+            } finally {
+                cleanupSpy.mockRestore();
+                releaseSpy.mockRestore();
+                repoSpy.mockRestore();
+            }
         });
     });
 });

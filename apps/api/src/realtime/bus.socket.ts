@@ -1,6 +1,18 @@
 import { Server, Socket } from "socket.io";
 import { busLocationService } from "../services/bus-location.service";
 import { driverRepository } from "../repositories/driver.repository";
+import { tokenRevocationService } from "../services/token-revocation.service";
+
+export const ASSIGNED_BUS_CACHE_TTL_MS = 20_000;
+export const WS_FORCE_PERSIST_MIN_INTERVAL_MS = 5_000;
+export const MAX_DELAY_MINUTES = 1440;
+export const MAX_EVENT_REASON_LENGTH = 120;
+
+const lastWsForcePersistByBus = new Map<string, number>();
+
+export function resetWsForcePersistThrottleForTesting(): void {
+    lastWsForcePersistByBus.clear();
+}
 
 export interface BusDelayEvent {
     busId: string;
@@ -18,9 +30,48 @@ export interface BusBreakEvent {
     timestamp: string;
 }
 
+function parseOptionalTripId(value: unknown): { valid: true; value?: string } | { valid: false } {
+    if (value === undefined || value === null) {
+        return { valid: true, value: undefined };
+    }
+    if (typeof value !== "string") {
+        return { valid: false };
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+        return { valid: false };
+    }
+    return { valid: true, value: trimmed };
+}
+
+function parseOptionalReason(
+    value: unknown,
+    fallback?: string
+): { valid: true; value?: string } | { valid: false } {
+    if (value === undefined || value === null) {
+        return { valid: true, value: fallback };
+    }
+    if (typeof value !== "string") {
+        return { valid: false };
+    }
+    const trimmed = value.trim().slice(0, MAX_EVENT_REASON_LENGTH);
+    if (!trimmed) {
+        return { valid: true, value: fallback !== undefined ? fallback : "" };
+    }
+    return { valid: true, value: trimmed };
+}
+
 async function canBroadcastForBus(socket: Socket, busId: string): Promise<boolean> {
     const user = socket.data?.user;
     if (!user) {
+        return false;
+    }
+
+    const token = typeof socket.data?.token === "string" ? socket.data.token : "";
+    if (tokenRevocationService.isRevoked(token, user)) {
+        if (typeof socket.disconnect === "function") {
+            socket.disconnect(true);
+        }
         return false;
     }
 
@@ -32,13 +83,19 @@ async function canBroadcastForBus(socket: Socket, busId: string): Promise<boolea
         return false;
     }
 
-    // Cache driver assignment in socket session to eliminate 1Hz DB queries
+    // Cache driver assignment in socket session with short TTL to eliminate 1Hz DB queries
+    const now = Date.now();
     let assignedBusId: string | null | undefined = socket.data.assignedBusId;
-    if (assignedBusId === undefined) {
+    const checkedAt: number | undefined = socket.data.assignedBusCheckedAt;
+    const cacheExpired =
+        typeof checkedAt !== "number" || now - checkedAt >= ASSIGNED_BUS_CACHE_TTL_MS;
+
+    if (assignedBusId === undefined || cacheExpired) {
         try {
             const driver = await driverRepository.findByUserId(user.userId);
             assignedBusId = driver?.assignedBusId ?? null;
             socket.data.assignedBusId = assignedBusId;
+            socket.data.assignedBusCheckedAt = now;
         } catch (err) {
             console.error("Error verifying driver bus assignment:", err);
             return false;
@@ -70,13 +127,15 @@ export function registerBusSocket(io: Server) {
 
         socket.on("trip:join", (tripId: string) => {
             if (typeof tripId === "string" && tripId.trim()) {
-                socket.join(`trip:${tripId}`);
+                const trimmedTripId = tripId.trim();
+                socket.join(`trip:${trimmedTripId}`);
             }
         });
 
         socket.on("trip:leave", (tripId: string) => {
             if (typeof tripId === "string" && tripId.trim()) {
-                socket.leave(`trip:${tripId}`);
+                const trimmedTripId = tripId.trim();
+                socket.leave(`trip:${trimmedTripId}`);
             }
         });
 
@@ -126,6 +185,16 @@ export function registerBusSocket(io: Server) {
                 return;
             }
 
+            let forcePersist = false;
+            if (data.forcePersist === true) {
+                const now = Date.now();
+                const lastForced = lastWsForcePersistByBus.get(busId) ?? 0;
+                if (now - lastForced >= WS_FORCE_PERSIST_MIN_INTERVAL_MS) {
+                    forcePersist = true;
+                    lastWsForcePersistByBus.set(busId, now);
+                }
+            }
+
             try {
                 await busLocationService.updateLocation(
                     busId,
@@ -133,7 +202,7 @@ export function registerBusSocket(io: Server) {
                     data.longitude,
                     heading,
                     speed,
-                    { forcePersist: Boolean(data.forcePersist) }
+                    { forcePersist }
                 );
             } catch (err) {
                 console.error("Error updating bus location via socket:", err);
@@ -147,8 +216,15 @@ export function registerBusSocket(io: Server) {
                 !data.busId.trim() ||
                 typeof data.delayMinutes !== "number" ||
                 !Number.isFinite(data.delayMinutes) ||
-                data.delayMinutes < 0
+                data.delayMinutes < 0 ||
+                data.delayMinutes > MAX_DELAY_MINUTES
             ) {
+                return;
+            }
+
+            const parsedTripId = parseOptionalTripId(data.tripId);
+            const parsedReason = parseOptionalReason(data.reason, "Traffic delay");
+            if (!parsedTripId.valid || !parsedReason.valid) {
                 return;
             }
 
@@ -166,9 +242,9 @@ export function registerBusSocket(io: Server) {
 
             const payload: BusDelayEvent = {
                 busId,
-                tripId: data.tripId,
+                tripId: parsedTripId.value,
                 delayMinutes: normalizedDelay,
-                reason: data.reason || "Traffic delay",
+                reason: parsedReason.value,
                 timestamp: new Date().toISOString()
             };
             io.to(busId).emit("bus:delay", payload);
@@ -181,6 +257,12 @@ export function registerBusSocket(io: Server) {
                 return;
             }
 
+            const parsedTripId = parseOptionalTripId(data.tripId);
+            const parsedReason = parseOptionalReason(data.reason);
+            if (!parsedTripId.valid || !parsedReason.valid) {
+                return;
+            }
+
             const busId = data.busId.trim();
             if (!(await canBroadcastForBus(socket, busId))) {
                 return;
@@ -188,9 +270,9 @@ export function registerBusSocket(io: Server) {
 
             const payload: BusBreakEvent = {
                 busId,
-                tripId: data.tripId,
+                tripId: parsedTripId.value,
                 onBreak: data.onBreak,
-                reason: data.reason,
+                reason: parsedReason.value,
                 timestamp: new Date().toISOString()
             };
             io.to(busId).emit("bus:break", payload);

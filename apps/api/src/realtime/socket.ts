@@ -92,3 +92,28 @@ export function broadcastSeatUpdate(tripId: string, seatIds: string[], status: S
         // Socket.IO not initialized (e.g. during standalone test execution)
     }
 }
+
+export async function invalidateDriverSockets(
+    userId: string,
+    options?: { disconnect?: boolean }
+): Promise<void> {
+    if (!io || !userId) {
+        return;
+    }
+
+    try {
+        const sockets = await io.fetchSockets();
+        for (const sock of sockets) {
+            if (sock.data?.user?.userId !== userId) {
+                continue;
+            }
+            delete sock.data.assignedBusId;
+            delete sock.data.assignedBusCheckedAt;
+            if (options?.disconnect) {
+                sock.disconnect(true);
+            }
+        }
+    } catch (err) {
+        console.error("Error invalidating driver sockets:", err);
+    }
+}

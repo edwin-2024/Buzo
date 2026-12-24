@@ -2,8 +2,15 @@ import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { createServer, type Server } from "http";
 import { Server as SocketIOServer } from "socket.io";
 import { io as Client, type Socket as ClientSocket } from "socket.io-client";
-import { socketAuthMiddleware } from "../src/realtime/socket";
-import { registerBusSocket } from "../src/realtime/bus.socket";
+import { socketAuthMiddleware, initializeSocket, invalidateDriverSockets } from "../src/realtime/socket";
+import {
+    registerBusSocket,
+    ASSIGNED_BUS_CACHE_TTL_MS,
+    MAX_DELAY_MINUTES,
+    MAX_EVENT_REASON_LENGTH,
+    resetWsForcePersistThrottleForTesting,
+} from "../src/realtime/bus.socket";
+import { updateBusLocationSchema } from "../src/validation/bus-location.schema";
 import { signToken } from "../src/lib/jwt";
 import { tokenRevocationService } from "../src/services/token-revocation.service";
 import { driverRepository } from "../src/repositories/driver.repository";
@@ -91,6 +98,7 @@ describe("Socket.IO Authentication & Broadcast Authorization Suite", () => {
             spies.pop()?.mockRestore();
         }
         tokenRevocationService.clearForTesting();
+        resetWsForcePersistThrottleForTesting();
         io.close();
         server.close();
     });
@@ -368,6 +376,238 @@ describe("Socket.IO Authentication & Broadcast Authorization Suite", () => {
             await onDelay({ busId: targetBusId, delayMinutes: NaN });
             await onDelay({ busId: targetBusId, delayMinutes: Infinity });
             expect(emitted).toHaveLength(0);
+        });
+
+        it("should revoke and disconnect live sockets on token revocation (individual and user-wide, including ADMIN)", async () => {
+            const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
+            spies.push(locationSpy);
+
+            const adminToken = signToken({ userId: "admin-live", role: "ADMIN" });
+            const driverToken = signToken({ userId: "driver-live", role: "DRIVER" });
+            const driverSpy = spyOn(driverRepository, "findByUserId").mockResolvedValue({
+                id: "d-live",
+                userId: "driver-live",
+                assignedBusId: targetBusId,
+            } as any);
+            spies.push(driverSpy);
+
+            const admin = await connectClient({ auth: { token: adminToken } });
+            const driver = await connectClient({ auth: { token: driverToken } });
+
+            const adminDisconnected = new Promise<void>((resolve) => admin.once("disconnect", () => resolve()));
+            const driverDisconnected = new Promise<void>((resolve) => driver.once("disconnect", () => resolve()));
+
+            tokenRevocationService.revokeToken(adminToken);
+            tokenRevocationService.revokeAllUserTokens("driver-live");
+
+            admin.emit("busLocationUpdate", { busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+            driver.emit("bus:delay", { busId: targetBusId, delayMinutes: 5 });
+
+            await Promise.all([adminDisconnected, driverDisconnected]);
+            expect(admin.connected).toBe(false);
+            expect(driver.connected).toBe(false);
+            expect(locationSpy).not.toHaveBeenCalled();
+            expect(driverSpy).not.toHaveBeenCalled();
+        });
+
+        it("should refresh cached assignedBusId after ASSIGNED_BUS_CACHE_TTL_MS expires and via invalidateDriverSockets", async () => {
+            let currentAssignedBus: string | null = targetBusId;
+            const driverSpy = spyOn(driverRepository, "findByUserId").mockImplementation(async (userId: string) => ({
+                id: "d-ttl",
+                userId,
+                assignedBusId: currentAssignedBus,
+            }) as any);
+            const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
+            spies.push(driverSpy, locationSpy);
+
+            const handlers = new Map<string, (data: any) => Promise<void>>();
+            let connectionHandler: ((socket: any) => void) | null = null;
+            const mockIo: any = {
+                on: (event: string, fn: any) => {
+                    if (event === "connection") connectionHandler = fn;
+                },
+                to: () => ({ emit: () => {} }),
+            };
+            const mockSocket: any = {
+                id: "mock-driver-ttl",
+                data: { user: { userId: "driver-ttl", role: "DRIVER" }, token: "tok" },
+                on: (event: string, fn: any) => handlers.set(event, fn),
+                join: () => {},
+                leave: () => {},
+                disconnect: () => {},
+            };
+            registerBusSocket(mockIo);
+            connectionHandler!(mockSocket);
+            const onLocation = handlers.get("busLocationUpdate")!;
+
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+            expect(driverSpy).toHaveBeenCalledTimes(1);
+            expect(locationSpy).toHaveBeenCalledTimes(2);
+
+            // Reassign away and simulate TTL expiry
+            currentAssignedBus = "bus-new";
+            mockSocket.data.assignedBusCheckedAt = Date.now() - ASSIGNED_BUS_CACHE_TTL_MS - 1;
+            await onLocation({ busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+            expect(driverSpy).toHaveBeenCalledTimes(2);
+            expect(locationSpy).toHaveBeenCalledTimes(2);
+
+            // Live invalidation via initializeSocket + invalidateDriverSockets
+            const liveServer = createServer();
+            const liveIo = initializeSocket(liveServer);
+            await new Promise<void>((resolve) => liveServer.listen(0, "127.0.0.1", () => resolve()));
+            const livePort = (liveServer.address() as any).port;
+            const liveClient = Client(`http://127.0.0.1:${livePort}`, {
+                forceNew: true,
+                reconnection: false,
+                auth: { token: signToken({ userId: "driver-inv", role: "DRIVER" }) },
+            });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    liveClient.once("connect", () => resolve());
+                    liveClient.once("connect_error", reject);
+                });
+                currentAssignedBus = targetBusId;
+                liveClient.emit("busLocationUpdate", { busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+                await sleep(50);
+                expect(driverSpy).toHaveBeenCalledTimes(3);
+
+                // Invalidate cache without disconnecting -> next event re-queries immediately
+                currentAssignedBus = "bus-other";
+                await invalidateDriverSockets("driver-inv");
+                liveClient.emit("busLocationUpdate", { busId: targetBusId, latitude: 12.9, longitude: 77.5, heading: 0, speed: 10 });
+                await sleep(50);
+                expect(driverSpy).toHaveBeenCalledTimes(4);
+                expect(locationSpy).toHaveBeenCalledTimes(3);
+
+                // Invalidate with disconnect -> socket closes
+                const disconnected = new Promise<void>((resolve) => liveClient.once("disconnect", () => resolve()));
+                await invalidateDriverSockets("driver-inv", { disconnect: true });
+                await disconnected;
+                expect(liveClient.connected).toBe(false);
+            } finally {
+                liveClient.close();
+                liveIo.close();
+                liveServer.close();
+            }
+        });
+
+        it("should throttle WS-supplied forcePersist per busId", async () => {
+            const locationSpy = spyOn(busLocationService, "updateLocation").mockResolvedValue({} as any);
+            spies.push(locationSpy);
+
+            const handlers = new Map<string, (data: any) => Promise<void>>();
+            let connectionHandler: ((socket: any) => void) | null = null;
+            const mockIo: any = {
+                on: (event: string, fn: any) => {
+                    if (event === "connection") connectionHandler = fn;
+                },
+                to: () => ({ emit: () => {} }),
+            };
+            const mockSocket: any = {
+                id: "mock-admin-fp",
+                data: { user: { userId: "admin-fp", role: "ADMIN" } },
+                on: (event: string, fn: any) => handlers.set(event, fn),
+                join: () => {},
+                leave: () => {},
+            };
+            registerBusSocket(mockIo);
+            connectionHandler!(mockSocket);
+            const onLocation = handlers.get("busLocationUpdate")!;
+
+            await onLocation({ busId: "bus-a", latitude: 12.9, longitude: 77.5, heading: 0, speed: 10, forcePersist: true });
+            await onLocation({ busId: "bus-a", latitude: 12.91, longitude: 77.51, heading: 0, speed: 10, forcePersist: true });
+            await onLocation({ busId: "bus-b", latitude: 12.9, longitude: 77.5, heading: 0, speed: 10, forcePersist: true });
+
+            expect(locationSpy).toHaveBeenNthCalledWith(1, "bus-a", 12.9, 77.5, 0, 10, { forcePersist: true });
+            expect(locationSpy).toHaveBeenNthCalledWith(2, "bus-a", 12.91, 77.51, 0, 10, { forcePersist: false });
+            expect(locationSpy).toHaveBeenNthCalledWith(3, "bus-b", 12.9, 77.5, 0, 10, { forcePersist: true });
+        });
+
+        it("should validate bus:delay / bus:break fields and trim trip:join / trip:leave room names", async () => {
+            const handlers = new Map<string, (data: any) => Promise<void>>();
+            let connectionHandler: ((socket: any) => void) | null = null;
+            const emitted: Array<{ room: string; event: string; payload: any }> = [];
+            const joinedRooms: string[] = [];
+            const leftRooms: string[] = [];
+
+            const mockIo: any = {
+                on: (event: string, fn: any) => {
+                    if (event === "connection") connectionHandler = fn;
+                },
+                to: (room: string) => ({
+                    emit: (event: string, payload: any) => emitted.push({ room, event, payload }),
+                }),
+            };
+            const mockSocket: any = {
+                id: "mock-admin-val",
+                data: { user: { userId: "admin-val", role: "ADMIN" } },
+                on: (event: string, fn: any) => handlers.set(event, fn),
+                join: (room: string) => joinedRooms.push(room),
+                leave: (room: string) => leftRooms.push(room),
+            };
+            registerBusSocket(mockIo);
+            connectionHandler!(mockSocket);
+
+            const onDelay = handlers.get("bus:delay")!;
+            const onBreak = handlers.get("bus:break")!;
+            const onTripJoin = handlers.get("trip:join")!;
+            const onTripLeave = handlers.get("trip:leave")!;
+
+            onTripJoin("  trip-42  " as any);
+            onTripLeave("  trip-42  " as any);
+            expect(joinedRooms).toEqual(["trip:trip-42"]);
+            expect(leftRooms).toEqual(["trip:trip-42"]);
+
+            // Invalid delayMinutes, reason, tripId
+            await onDelay({ busId: targetBusId, delayMinutes: MAX_DELAY_MINUTES + 1 });
+            await onDelay({ busId: targetBusId, delayMinutes: 10, reason: 123 as any });
+            await onDelay({ busId: targetBusId, delayMinutes: 10, tripId: 456 as any });
+            await onDelay({ busId: targetBusId, delayMinutes: 10, tripId: "   " });
+            await onBreak({ busId: targetBusId, onBreak: true, reason: {} as any });
+            await onBreak({ busId: targetBusId, onBreak: true, tripId: [] as any });
+            await onBreak({ busId: targetBusId, onBreak: true, tripId: "  " });
+            expect(emitted).toHaveLength(0);
+
+            // Valid payloads with trimming, reason capping, and defaults
+            const longReason = `  ${"x".repeat(MAX_EVENT_REASON_LENGTH + 50)}  `;
+            await onDelay({ busId: targetBusId, tripId: "  trip-1  ", delayMinutes: 20, reason: longReason });
+            await onDelay({ busId: targetBusId, delayMinutes: 5, reason: "   " });
+            await onBreak({ busId: targetBusId, tripId: "  trip-2  ", onBreak: true, reason: longReason });
+            await onBreak({ busId: targetBusId, onBreak: false, reason: "   " });
+            await onBreak({ busId: targetBusId, onBreak: false });
+
+            const delayEvents = emitted.filter((e) => e.room === targetBusId && e.event === "bus:delay").map((e) => e.payload);
+            const breakEvents = emitted.filter((e) => e.room === targetBusId && e.event === "bus:break").map((e) => e.payload);
+
+            expect(delayEvents[0]).toMatchObject({
+                tripId: "trip-1",
+                delayMinutes: 20,
+                reason: "x".repeat(MAX_EVENT_REASON_LENGTH),
+            });
+            expect(delayEvents[1]).toMatchObject({
+                tripId: undefined,
+                delayMinutes: 5,
+                reason: "Traffic delay",
+            });
+            expect(breakEvents[0]).toMatchObject({
+                tripId: "trip-2",
+                onBreak: true,
+                reason: "x".repeat(MAX_EVENT_REASON_LENGTH),
+            });
+            expect(breakEvents[1]).toMatchObject({ onBreak: false, reason: "" });
+            expect(breakEvents[2]).toMatchObject({ onBreak: false, reason: undefined });
+        });
+
+        it("should enforce finite coordinate and speed bounds in updateBusLocationSchema", () => {
+            expect(updateBusLocationSchema.safeParse({ latitude: 12.9, longitude: 77.5, heading: 90, speed: 0 }).success).toBe(true);
+            expect(updateBusLocationSchema.safeParse({ latitude: 90.1, longitude: 77.5, heading: 90, speed: 10 }).success).toBe(false);
+            expect(updateBusLocationSchema.safeParse({ latitude: -90.1, longitude: 77.5, heading: 90, speed: 10 }).success).toBe(false);
+            expect(updateBusLocationSchema.safeParse({ latitude: 12.9, longitude: 180.1, heading: 90, speed: 10 }).success).toBe(false);
+            expect(updateBusLocationSchema.safeParse({ latitude: 12.9, longitude: -180.1, heading: 90, speed: 10 }).success).toBe(false);
+            expect(updateBusLocationSchema.safeParse({ latitude: 12.9, longitude: 77.5, heading: 90, speed: -1 }).success).toBe(false);
+            expect(updateBusLocationSchema.safeParse({ latitude: Infinity, longitude: 77.5, heading: 90, speed: 10 }).success).toBe(false);
+            expect(updateBusLocationSchema.safeParse({ latitude: 12.9, longitude: 77.5, heading: NaN, speed: 10 }).success).toBe(false);
         });
     });
 });

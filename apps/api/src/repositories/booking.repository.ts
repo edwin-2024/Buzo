@@ -1,5 +1,6 @@
 import { prisma, Prisma, SeatStatus } from "@buzo/db";
 import { RESERVATION_HOLD_MS } from "../config/reservation.config";
+import { AppError } from "../middleware/error.middleware";
 
 const safePassengerSelect = {
     id: true,
@@ -36,18 +37,24 @@ export class BookingRepository {
         bookingIds: string[],
         seatIds: string[],
         cutoffDate?: Date
-    ) {
+    ): Promise<{ deletedCount: number; freedCount: number }> {
+        let deletedCount = 0;
         if (bookingIds.length > 0) {
-            await tx.booking.deleteMany({
+            const deleted = await tx.booking.deleteMany({
                 where: {
                     id: { in: bookingIds },
                     paymentStatus: "PENDING",
                     ...(cutoffDate ? { createdAt: { lt: cutoffDate } } : {}),
                 },
             });
+            deletedCount = deleted.count;
         }
+        if (bookingIds.length > 0 && deletedCount === 0) {
+            return { deletedCount: 0, freedCount: 0 };
+        }
+        let freedCount = 0;
         if (seatIds.length > 0) {
-            await tx.seat.updateMany({
+            const freed = await tx.seat.updateMany({
                 where: {
                     id: { in: seatIds },
                     status: SeatStatus.RESERVED,
@@ -55,7 +62,94 @@ export class BookingRepository {
                 },
                 data: { status: SeatStatus.AVAILABLE },
             });
+            freedCount = freed.count;
         }
+        return { deletedCount, freedCount };
+    }
+
+    private async releaseExpiredByWhere(
+        whereClause: Prisma.BookingWhereInput,
+        cutoffDate: Date
+    ): Promise<{
+        releasedCount: number;
+        seatIds: string[];
+        tripIds: string[];
+        tripSeatMap: [string, string[]][];
+    }> {
+        const candidates = await this.db.booking.findMany({
+            where: whereClause,
+            select: { id: true, seatId: true, tripId: true },
+        });
+
+        if (candidates.length === 0) {
+            return { releasedCount: 0, seatIds: [], tripIds: [], tripSeatMap: [] };
+        }
+
+        const candidateIds = candidates.map((b) => b.id);
+
+        return this.db.$transaction(async (tx) => {
+            const confirmed = await tx.booking.findMany({
+                where: {
+                    ...whereClause,
+                    id: { in: candidateIds },
+                },
+                select: { id: true, seatId: true, tripId: true },
+            });
+
+            if (confirmed.length === 0) {
+                return { releasedCount: 0, seatIds: [], tripIds: [], tripSeatMap: [] };
+            }
+
+            const bookingIds = confirmed.map((b) => b.id);
+            const candidateSeatIds = confirmed.map((b) => b.seatId);
+
+            const { deletedCount, freedCount } = await this.releasePendingSeats(
+                tx,
+                bookingIds,
+                candidateSeatIds,
+                cutoffDate
+            );
+
+            if (deletedCount === 0 || freedCount === 0) {
+                return { releasedCount: 0, seatIds: [], tripIds: [], tripSeatMap: [] };
+            }
+
+            let releasedSeats: Array<{ id: string; tripId: string }>;
+            if (freedCount < confirmed.length) {
+                releasedSeats = await tx.seat.findMany({
+                    where: {
+                        id: { in: candidateSeatIds },
+                        status: SeatStatus.AVAILABLE,
+                        booking: { is: null },
+                    },
+                    select: { id: true, tripId: true },
+                });
+                if (releasedSeats.length === 0) {
+                    return { releasedCount: 0, seatIds: [], tripIds: [], tripSeatMap: [] };
+                }
+            } else {
+                releasedSeats = confirmed.map((b) => ({ id: b.seatId, tripId: b.tripId }));
+            }
+
+            const seatIds = releasedSeats.map((s) => s.id);
+            const tripIds = Array.from(new Set(releasedSeats.map((s) => s.tripId)));
+            const map = new Map<string, string[]>();
+            for (const s of releasedSeats) {
+                const list = map.get(s.tripId) || [];
+                list.push(s.id);
+                map.set(s.tripId, list);
+            }
+
+            return {
+                releasedCount: releasedSeats.length,
+                seatIds,
+                tripIds,
+                tripSeatMap: Array.from(map.entries()),
+            };
+        }, {
+            maxWait: 10000,
+            timeout: 20000,
+        });
     }
 
     async findAll() {
@@ -158,11 +252,21 @@ export class BookingRepository {
             }
 
             // Confirm payment & lock seats to BOOKED status
+            const bookingIds = pendingBookings.map((b) => b.id);
             const seatIds = pendingBookings.map((b) => b.seatId);
-            await tx.booking.updateMany({
-                where: { id: { in: pendingBookings.map((b) => b.id) } },
+            const updatedBookings = await tx.booking.updateMany({
+                where: {
+                    id: { in: bookingIds },
+                    paymentStatus: "PENDING",
+                },
                 data: { paymentStatus: "PAID" },
             });
+            if (updatedBookings.count !== pendingBookings.length) {
+                throw new AppError(
+                    409,
+                    "One or more pending reservations were modified or expired before payment could be confirmed"
+                );
+            }
             await tx.seat.updateMany({
                 where: { id: { in: seatIds } },
                 data: { status: SeatStatus.BOOKED },
@@ -183,114 +287,28 @@ export class BookingRepository {
         tripSeatMap: [string, string[]][];
     }> {
         const cutoffDate = new Date(Date.now() - RESERVATION_HOLD_MS);
-        const candidates = await this.db.booking.findMany({
-            where: {
+        const { releasedCount, tripSeatMap } = await this.releaseExpiredByWhere(
+            {
                 passengerId,
                 paymentStatus: "PENDING",
                 createdAt: { lt: cutoffDate },
             },
-            select: { id: true, seatId: true, tripId: true },
-        });
+            cutoffDate
+        );
 
-        if (candidates.length === 0) {
-            return { releasedCount: 0, tripSeatMap: [] };
-        }
-
-        const candidateIds = candidates.map((b) => b.id);
-
-        return this.db.$transaction(async (tx) => {
-            const confirmed = await tx.booking.findMany({
-                where: {
-                    id: { in: candidateIds },
-                    passengerId,
-                    paymentStatus: "PENDING",
-                    createdAt: { lt: cutoffDate },
-                },
-                select: { id: true, seatId: true, tripId: true },
-            });
-
-            if (confirmed.length === 0) {
-                return { releasedCount: 0, tripSeatMap: [] };
-            }
-
-            const bookingIds = confirmed.map((b) => b.id);
-            const seatIds = confirmed.map((b) => b.seatId);
-            const map = new Map<string, string[]>();
-            for (const b of confirmed) {
-                const list = map.get(b.tripId) || [];
-                list.push(b.seatId);
-                map.set(b.tripId, list);
-            }
-
-            await this.releasePendingSeats(tx, bookingIds, seatIds, cutoffDate);
-
-            return {
-                releasedCount: confirmed.length,
-                tripSeatMap: Array.from(map.entries()),
-            };
-        }, {
-            maxWait: 10000,
-            timeout: 20000,
-        });
+        return { releasedCount, tripSeatMap };
     }
 
     async cleanupExpiredReservations(tripId?: string) {
         const cutoffDate = new Date(Date.now() - RESERVATION_HOLD_MS);
-        const whereClause: Prisma.BookingWhereInput = {
-            paymentStatus: "PENDING",
-            createdAt: { lt: cutoffDate },
-            ...(tripId ? { tripId } : {}),
-        };
-
-        const candidates = await this.db.booking.findMany({
-            where: whereClause,
-            select: { id: true, seatId: true, tripId: true },
-        });
-
-        if (candidates.length === 0) {
-            return { releasedCount: 0, seatIds: [], tripIds: [], tripSeatMap: [] };
-        }
-
-        const candidateIds = candidates.map((b) => b.id);
-
-        return this.db.$transaction(async (tx) => {
-            const confirmed = await tx.booking.findMany({
-                where: {
-                    id: { in: candidateIds },
-                    paymentStatus: "PENDING",
-                    createdAt: { lt: cutoffDate },
-                    ...(tripId ? { tripId } : {}),
-                },
-                select: { id: true, seatId: true, tripId: true },
-            });
-
-            if (confirmed.length === 0) {
-                return { releasedCount: 0, seatIds: [], tripIds: [], tripSeatMap: [] };
-            }
-
-            const bookingIds = confirmed.map((b) => b.id);
-            const seatIds = confirmed.map((b) => b.seatId);
-            const tripIds = Array.from(new Set(confirmed.map((b) => b.tripId)));
-
-            const map = new Map<string, string[]>();
-            for (const b of confirmed) {
-                const list = map.get(b.tripId) || [];
-                list.push(b.seatId);
-                map.set(b.tripId, list);
-            }
-
-            await this.releasePendingSeats(tx, bookingIds, seatIds, cutoffDate);
-
-            return {
-                releasedCount: confirmed.length,
-                seatIds,
-                tripIds,
-                tripSeatMap: Array.from(map.entries()),
-            };
-        }, {
-            maxWait: 10000,
-            timeout: 20000,
-        });
+        return this.releaseExpiredByWhere(
+            {
+                paymentStatus: "PENDING",
+                createdAt: { lt: cutoffDate },
+                ...(tripId ? { tripId } : {}),
+            },
+            cutoffDate
+        );
     }
 
     async cancelPendingReservations(passengerId: string, tripId: string) {

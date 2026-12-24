@@ -4,6 +4,7 @@ import { driverRepository } from "../repositories/driver.repository";
 import { userRepository } from "../repositories/user.repository";
 import { busRepository } from "../repositories/bus.repository";
 import { tokenRevocationService } from "./token-revocation.service";
+import { invalidateDriverSockets } from "../realtime/socket";
 import { AppError } from "../middleware/error.middleware";
 
 import type {
@@ -59,7 +60,7 @@ export class DriverService {
         driverId: string,
         input: AssignBusInput
     ) {
-        await this.findById(driverId);
+        const existingDriver = await this.findById(driverId);
 
         const bus = await busRepository.findById(input.busId);
 
@@ -67,10 +68,22 @@ export class DriverService {
             throw new AppError(404, "Bus not found");
         }
 
-        return driverRepository.assignBus(
+        const { driver, previousDriverUserIds } = await driverRepository.assignBus(
             driverId,
             input.busId
         );
+
+        const affectedUserIds = new Set<string>([
+            existingDriver.userId,
+            driver.userId,
+            ...previousDriverUserIds,
+        ]);
+
+        await Promise.all(
+            Array.from(affectedUserIds, (userId) => invalidateDriverSockets(userId))
+        );
+
+        return driver;
     }
 
     async delete(id: string) {
@@ -78,6 +91,7 @@ export class DriverService {
 
         // Security: Revoke all tokens issued to this driver so demoted drivers cannot invoke privileged endpoints
         tokenRevocationService.revokeAllUserTokens(driver.userId);
+        await invalidateDriverSockets(driver.userId, { disconnect: true });
 
         return driverRepository.delete(id);
     }

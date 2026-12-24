@@ -57,6 +57,16 @@ export class DriverRepository {
 
     async assignBus(id: string, busId: string) {
         return this.db.$transaction(async (tx) => {
+            const previousDrivers = await tx.driver.findMany({
+                where: {
+                    assignedBusId: busId,
+                    id: { not: id },
+                },
+                select: {
+                    userId: true,
+                },
+            });
+
             await tx.driver.updateMany({
                 where: {
                     assignedBusId: busId,
@@ -67,7 +77,7 @@ export class DriverRepository {
                 },
             });
 
-            return tx.driver.update({
+            const driver = await tx.driver.update({
                 where: { id },
                 data: {
                     assignedBus: {
@@ -81,6 +91,11 @@ export class DriverRepository {
                     assignedBus: true,
                 },
             });
+
+            return {
+                driver,
+                previousDriverUserIds: previousDrivers.map((d) => d.userId),
+            };
         });
     }
 

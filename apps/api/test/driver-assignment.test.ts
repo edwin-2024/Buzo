@@ -3,6 +3,8 @@ import { DriverRepository } from "../src/repositories/driver.repository";
 import { driverRepository } from "../src/repositories/driver.repository";
 import { driverService } from "../src/services/driver.service";
 import { busRepository } from "../src/repositories/bus.repository";
+import { tokenRevocationService } from "../src/services/token-revocation.service";
+import * as socketModule from "../src/realtime/socket";
 import { AppError } from "../src/middleware/error.middleware";
 
 describe("Driver Bus Assignment & Reassignment Suite", () => {
@@ -16,6 +18,7 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
 
     it("atomically clears previous driver and assigns bus to target driver inside a transaction", async () => {
         const callOrder: string[] = [];
+        let findManyArgs: any = null;
         let updateManyArgs: any = null;
         let updateArgs: any = null;
         const updatedDriver = {
@@ -31,6 +34,11 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
                 callOrder.push("transaction:start");
                 const tx = {
                     driver: {
+                        findMany: async (args: any) => {
+                            callOrder.push("findMany");
+                            findManyArgs = args;
+                            return [{ userId: "user-a" }];
+                        },
                         updateMany: async (args: any) => {
                             callOrder.push("updateMany");
                             updateManyArgs = args;
@@ -52,8 +60,20 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
         const repo = new DriverRepository(mockDb as any);
         const result = await repo.assignBus("driver-b", "bus-1");
 
-        expect(result).toEqual(updatedDriver as any);
-        expect(callOrder).toEqual(["transaction:start", "updateMany", "update", "transaction:end"]);
+        expect(result).toEqual({
+            driver: updatedDriver as any,
+            previousDriverUserIds: ["user-a"],
+        });
+        expect(callOrder).toEqual(["transaction:start", "findMany", "updateMany", "update", "transaction:end"]);
+        expect(findManyArgs).toEqual({
+            where: {
+                assignedBusId: "bus-1",
+                id: { not: "driver-b" },
+            },
+            select: {
+                userId: true,
+            },
+        });
         expect(updateManyArgs).toEqual({
             where: {
                 assignedBusId: "bus-1",
@@ -92,6 +112,7 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
             $transaction: async (fn: (tx: any) => Promise<any>) =>
                 fn({
                     driver: {
+                        findMany: async () => [],
                         updateMany: async (args: any) => {
                             capturedNotId = args.where.id.not;
                             return { count: 0 };
@@ -108,11 +129,12 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
         const result = await repo.assignBus("driver-a", "bus-1");
 
         expect(capturedNotId).toBe("driver-a");
-        expect(result.id).toBe("driver-a");
-        expect(result.assignedBusId).toBe("bus-1");
+        expect(result.driver.id).toBe("driver-a");
+        expect(result.driver.assignedBusId).toBe("bus-1");
+        expect(result.previousDriverUserIds).toEqual([]);
     });
 
-    it("reassigns via DriverService.assignBus without throwing Bus already assigned", async () => {
+    it("reassigns via DriverService.assignBus, returns unwrapped driver, and invalidates both drivers' sockets", async () => {
         const findDriverSpy = spyOn(driverRepository, "findById").mockResolvedValue({
             id: "driver-b",
             userId: "user-b",
@@ -123,19 +145,48 @@ describe("Driver Bus Assignment & Reassignment Suite", () => {
             number: "KA-01-B-2222",
             capacity: 40,
         } as any);
-        const assignSpy = spyOn(driverRepository, "assignBus").mockResolvedValue({
+        const assignedDriver = {
             id: "driver-b",
             userId: "user-b",
             assignedBusId: "cmr256we00004lwuxdd4t3p87",
+        };
+        const assignSpy = spyOn(driverRepository, "assignBus").mockResolvedValue({
+            driver: assignedDriver,
+            previousDriverUserIds: ["user-prev"],
         } as any);
-        spies.push(findDriverSpy, findBusSpy, assignSpy);
+        const invalidateSpy = spyOn(socketModule, "invalidateDriverSockets").mockResolvedValue();
+        spies.push(findDriverSpy, findBusSpy, assignSpy, invalidateSpy);
 
         const result = await driverService.assignBus("driver-b", {
             busId: "cmr256we00004lwuxdd4t3p87",
         });
 
         expect(assignSpy).toHaveBeenCalledWith("driver-b", "cmr256we00004lwuxdd4t3p87");
-        expect(result.assignedBusId).toBe("cmr256we00004lwuxdd4t3p87");
+        expect(result).toEqual(assignedDriver as any);
+        expect(invalidateSpy).toHaveBeenCalledTimes(2);
+        expect(invalidateSpy).toHaveBeenCalledWith("user-b");
+        expect(invalidateSpy).toHaveBeenCalledWith("user-prev");
+    });
+
+    it("revokes tokens and disconnects driver sockets on DriverService.delete", async () => {
+        const findDriverSpy = spyOn(driverRepository, "findById").mockResolvedValue({
+            id: "driver-del",
+            userId: "user-del",
+            assignedBusId: "bus-1",
+        } as any);
+        const revokeSpy = spyOn(tokenRevocationService, "revokeAllUserTokens").mockImplementation(() => {});
+        const invalidateSpy = spyOn(socketModule, "invalidateDriverSockets").mockResolvedValue();
+        const deleteSpy = spyOn(driverRepository, "delete").mockResolvedValue({
+            id: "driver-del",
+            userId: "user-del",
+        } as any);
+        spies.push(findDriverSpy, revokeSpy, invalidateSpy, deleteSpy);
+
+        await driverService.delete("driver-del");
+
+        expect(revokeSpy).toHaveBeenCalledWith("user-del");
+        expect(invalidateSpy).toHaveBeenCalledWith("user-del", { disconnect: true });
+        expect(deleteSpy).toHaveBeenCalledWith("driver-del");
     });
 
     it("throws AppError(404, 'Driver not found') when driver does not exist", async () => {
